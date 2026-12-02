@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A/W 燈點黑影檢測</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Barlow+Condensed:wght@600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 產線檢測站的操作面板，冷靜、精確、一眼看懂 OK/NG
+   IDEA: 鍵盤燈條本身——黑色亮面面板上的白色字符，檢測畫面就是那塊面板
+   PICTURE: 大幅檢測影像（含字框、黃色黑影框）＋右側巨大的 OK/NG 判定燈號
+   COLOUR and TYPE: 面板黑 #0b0c0f、判定綠 #19c37d、判定紅 #ff3b3b、黑影標記黃 #ffd400；Barlow Condensed 判定字＋Noto Sans TC
+   LAYOUT: 工具列 → 影像｜判定 → 本次影像縮圖 → 最近 10 次紀錄 → 判定標準 */
+:root{color-scheme:light dark;--bg:light-dark(#eef0f2,#08090b);--card:light-dark(#ffffff,#131519);--ink:light-dark(#121418,#e9ecef);--mute:light-dark(#5b626b,#9aa3ad);--line:light-dark(#d9dde2,#262a31);--panel:#0b0c0f;--ok:#19c37d;--ng:#ff3b3b;--hl:#ffd400;--acc:light-dark(#0b5cff,#5c95ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans TC",system-ui,sans-serif;overflow-x:clip}
+h1{font:700 clamp(22px,3vw,30px)/1.1 "Noto Sans TC",sans-serif;margin:0}
+h2{font-size:18px;margin:0}
+.wrap{max-width:1240px;margin:0 auto;padding:16px max(3vw,12px) 48px}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:8px 20px;margin-bottom:14px}
+.sub{color:var(--mute);font-size:14px}
+.ver{font:600 14px "Noto Sans TC",sans-serif;color:var(--mute);border:1px solid var(--line);border-radius:6px;padding:1px 8px;vertical-align:middle}
+.stat{display:grid;grid-template-columns:36px minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.35fr);gap:2px 8px;align-items:baseline;font-variant-numeric:tabular-nums}
+.stat .h{font-size:12px;color:var(--mute)}
+.stat b{font:800 clamp(20px,2.2vw,26px)/1.1 "Barlow Condensed",sans-serif;white-space:nowrap}
+.stat .ok{color:var(--ok)}.stat .ng{color:var(--ng)}
+.stat .lb{font-size:13px;color:var(--mute)}
+.foot{font-size:13px;color:var(--mute);text-align:center;margin-top:18px}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+button,.btn{font:500 15px "Noto Sans TC",sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:6px;position:relative}
+button:hover,.btn:hover{border-color:var(--acc)}
+button:focus-visible,.btn:focus-within,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button.on{background:var(--hl);border-color:var(--hl);color:#111}
+.btn input{position:absolute;width:1px;height:1px;opacity:0}
+.note{position:relative;margin:-4px 0 14px;padding:12px 44px 12px 14px;border-radius:10px;background:light-dark(#fff6d6,#3a300c);border:1px solid #e3b400;font-size:15px;line-height:1.55}
+.note .x{position:absolute;top:6px;right:6px;min-height:32px;padding:0 10px;border:0;background:transparent}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px}
+.viewer{position:relative;display:flex;flex-direction:column;gap:8px;background:var(--panel);border-radius:14px;padding:8px}
+.pane{position:relative;border-radius:10px;overflow:hidden;background:#000;touch-action:none}
+.pane canvas{position:absolute;inset:0;width:100%;height:100%}
+.pane.top{aspect-ratio:16/9;max-height:52vh}
+.pane.bot{aspect-ratio:16/5;min-height:140px}
+.cap{position:absolute;left:10px;top:8px;font-size:12px;color:#cfd3d8;background:#000a;padding:1px 8px;border-radius:5px;pointer-events:none}
+.viewer .hint{position:absolute;left:10px;bottom:8px;font-size:13px;color:#aab;pointer-events:none;background:#0009;padding:2px 8px;border-radius:6px}
+.viewer .busy{position:absolute;inset:0;display:none;place-items:center;color:#fff;background:#0008;font-size:15px;z-index:2;border-radius:14px}
+.side{display:flex;flex-direction:column;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.verdict{display:flex;align-items:center;gap:14px;padding:16px 18px;border-radius:14px;background:var(--panel);color:#fff}
+.lamp{flex:none;font:800 clamp(64px,9vw,92px)/.9 "Barlow Condensed",sans-serif;color:#555}
+.verdict.ok .lamp{color:var(--ok);text-shadow:0 0 24px #19c37d66}
+.verdict.ng .lamp{color:var(--ng);text-shadow:0 0 24px #ff3b3b66}
+.reason{font-size:15px;line-height:1.5}
+.fname{font-size:13px;color:var(--mute);word-break:break-all;margin:2px 0 12px}
+.chars{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ch canvas{width:100%;aspect-ratio:1;image-rendering:pixelated;background:#000;border-radius:8px;display:block}
+.ch .t{display:flex;justify-content:space-between;font-size:14px;margin-top:6px;font-variant-numeric:tabular-nums}
+.legend{font-size:13px;color:var(--mute);margin-top:8px}
+.legend span{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 8px;vertical-align:-1px}
+.legend span:first-child{margin-left:0}
+.strip{display:flex;gap:8px;overflow-x:auto;padding:12px 2px 6px;scroll-snap-type:x mandatory}
+.th{flex:none;width:96px;scroll-snap-align:start;cursor:pointer;border:2px solid transparent;border-radius:10px;background:var(--card);padding:3px;position:relative}
+.th.cur{border-color:var(--acc)}
+.th img{width:100%;height:62px;object-fit:cover;border-radius:7px;display:block}
+.th em{position:absolute;top:6px;right:6px;font:800 13px "Barlow Condensed";font-style:normal;padding:1px 6px;border-radius:4px;color:#fff;background:#555}
+.th em.ok{background:var(--ok)}.th em.ng{background:var(--ng)}
+.th div{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:2px 2px 0}
+.head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 16px;margin-bottom:10px}
+.sum{font-size:14px;color:var(--mute)}.sum b{font:800 20px "Barlow Condensed";margin:0 2px}
+.sum .ok{color:var(--ok)}.sum .ng{color:var(--ng)}
+.log{display:flex;flex-direction:column;gap:0}
+.rec{display:grid;grid-template-columns:40px 130px 220px minmax(0,1fr);gap:4px 14px;align-items:center;padding:10px 4px;border-top:1px solid var(--line)}
+.rec.new{background:color-mix(in srgb,var(--acc) 8%,transparent)}
+.rec .no{font:800 22px "Barlow Condensed";color:var(--mute);text-align:center}
+.rec time{font-size:14px;font-variant-numeric:tabular-nums;line-height:1.35}
+.rec time small{display:block;color:var(--mute);font-size:12px}
+.rec img{width:220px;height:72px;object-fit:contain;background:#000;border-radius:6px;cursor:zoom-in;display:block}
+.rec .info{display:flex;flex-direction:column;gap:2px}
+.rec .l1{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}
+.rec .nm{font-size:14px;word-break:break-all}
+.rec .val{font-size:14px;font-variant-numeric:tabular-nums}
+.rec .why{font-size:13px;color:var(--mute)}
+.tag{font:800 15px "Barlow Condensed";padding:1px 8px;border-radius:4px;color:#fff}
+.tag.ok{background:var(--ok)}.tag.ng{background:var(--ng)}
+.empty{color:var(--mute);font-size:14px;padding:14px 4px;border-top:1px solid var(--line)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.msg{font-size:14px;color:var(--mute);margin-top:8px;min-height:1.4em}
+details summary{cursor:pointer;font-weight:700}
+ol{padding-left:1.3em;margin:8px 0}li{margin:3px 0}
+.modal{position:fixed;inset:0;background:#000c;display:grid;place-items:center;padding:16px;z-index:9}
+.modal img{width:min(92vw,1000px);height:auto;max-height:80vh;object-fit:contain;border-radius:8px;image-rendering:auto}
+.modal div{color:#fff;font-size:14px;text-align:center;margin-top:8px}
+@media(max-width:900px){.main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.tools button,.tools .btn{flex:1 1 calc(50% - 8px);justify-content:center}.lamp{font-size:64px}
+ .rec{grid-template-columns:30px minmax(0,1fr);}.rec img{grid-column:1/-1;width:100%;height:auto;aspect-ratio:3/1}.rec .info{grid-column:1/-1}}
+@media(prefers-reduced-motion:no-preference){.lamp{transition:color .2s}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div><h1>A/W 燈點黑影檢測 <span class="ver" id="ver"></span></h1><div class="sub">只看 A、W 字符內部是否有黑影，燈色與亮度不影響判定</div></div>
+</header>
+
+<div class="tools">
+  <label class="btn">📂 開啟圖片<input type="file" id="fOpen" accept="image/*" multiple></label>
+  <label class="btn">📁 開啟資料夾<input type="file" id="fDir" webkitdirectory multiple></label>
+  <label class="btn">📷 拍照檢測<input type="file" id="fCap" accept="image/*" capture="environment"></label>
+  <button id="bCam">🎥 即時相機</button>
+  <button id="bSnap" class="on" hidden>● 記錄這一筆</button>
+  <button id="bRoi">▭ 框選 ROI</button>
+  <button id="bRoiClr" hidden>清除 ROI</button>
+  <button id="bPrev">◀ 上一張</button><button id="bNext">下一張 ▶</button>
+</div>
+
+<div class="note" id="note" role="alert" hidden></div>
+<div class="main">
+  <div class="viewer" id="viewer">
+    <div class="pane top" id="pTop"><canvas id="cv"></canvas><div class="cap">整張照片</div><div class="hint" id="hint">←/→ 切換</div></div>
+    <div class="pane bot" id="pBot"><canvas id="cz"></canvas><div class="cap">字符放大</div></div>
+    <div class="busy" id="busy">檢測中…</div>
+  </div>
+  <div class="side">
+    <div class="card">
+      <div class="reason" id="reason">載入影像開始檢測</div><div class="fname" id="fname"></div>
+      <div class="chars">
+        <div class="ch"><canvas id="cA" width="96" height="96"></canvas><div class="t"><b>A</b><span id="tA">—</span></div></div>
+        <div class="ch"><canvas id="cW" width="96" height="96"></canvas><div class="t"><b>W</b><span id="tW">—</span></div></div>
+      </div>
+      <div class="legend"><span style="background:#2fbf5f"></span>檢查範圍<span style="background:#ff3b3b"></span>黑影</div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>生產統計</h2><div class="sum" id="since"></div></div>
+      <div class="stat" id="stat"></div>
+      <div class="row"><button id="bStatClr">累計歸零</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="strip" id="strip"></div>
+
+<section class="card" style="margin-top:14px">
+    <div class="head"><h2>檢測紀錄（最近 10 次，依時間排序）</h2><div class="sum" id="sum"></div></div>
+    <div class="log" id="log"></div>
+    <div class="row"><button id="bCopy">複製紀錄（可貼到 Excel）</button><button id="bDl">下載 CSV</button><button id="bClr">清除紀錄</button></div>
+    <div class="msg" id="msgR"></div>
+</section>
+<div style="margin-top:14px">
+<details class="card">
+  <summary>使用說明</summary>
+  <ol>
+    <li><b>載入影像</b>：開啟圖片／資料夾可批次檢測；手機按「拍照檢測」會直接開相機。</li>
+    <li><b>看結果</b>：上方是整張照片，下方是 A、W 放大特寫，旁邊直接顯示 PASS（綠）／NG（紅）。紅框是 NG 字符，<b>黃框</b>是黑影位置；右側細節圖中綠色是檢查範圍、紅色是黑影。</li>
+    <li><b>紀錄</b>：每檢測一張就記一筆（含標記後的 A/W 特寫），只保留最近 10 次，最舊的自動刪除。點縮圖可放大。紀錄存在這台裝置的瀏覽器中，關掉再開、換新版工具都還在。</li>
+    <li><b>生產統計</b>：每檢測一張就計入（不受 10 筆紀錄上限影響），顯示今日與累計的總數、PASS、NG、良率。按兩次「累計歸零」可重新開始計算；「清除紀錄」不會影響統計。</li>
+    <li><b>找不到字</b>：按「框選 ROI」在上方整張照片拖出包含 A、W 的區域，之後每張都只在這個範圍內找。</li>
+    <li><b>即時相機</b>：持續判定，按黃色「記錄這一筆」（或空白鍵）才寫入紀錄。線上網址不開放相機，請在電腦用 Chrome 直接開啟 HTML 檔，或放到公司內部 HTTPS 網站。</li>
+  </ol>
+</details>
+</div>
+<div class="foot" id="foot"></div>
+</div>
+<div class="modal" id="modal" hidden><figure style="margin:0"><img id="mImg" alt=""><div id="mTxt"></div></figure></div>
+
+<script>/* A/W 燈點黑影 AOI 檢測核心（JavaScript 版，與 aw_core.py 同演算法） */
+(function (root) {
+  'use strict';
+  const SIZE = 96;
+  // 可調整的判定參數（只有這兩個會影響 OK/NG）
+  const DEFAULT_PARAMS = { dark_thr: 0.78, area_max: 0.04 };
+  // 固定常數（已依照片/PASS、照片/NG 校正）
+  const CORE_DEPTH = 0.60, MASK_THR = 0.15, LOCAL_RATIO = 0.35, MISSING_MAX = 0.06, MIN_HEIGHT = 16;
+
+  // ------------------------------------------------------------ 基本影像運算
+  // 影像物件：{w, h, d: Float32Array}
+  function img(w, h, d) { return { w, h, d: d || new Float32Array(w * h) }; }
+
+  function brightnessRGBA(rgba, w, h) {
+    const o = img(w, h);
+    for (let i = 0, j = 0; i < w * h; i++, j += 4) {
+      const r = rgba[j], g = rgba[j + 1], b = rgba[j + 2];
+      o.d[i] = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    }
+    return o;
+  }
+
+  function crop(a, x, y, w, h) {
+    const o = img(w, h);
+    for (let r = 0; r < h; r++) o.d.set(a.d.subarray((y + r) * a.w + x, (y + r) * a.w + x + w), r * w);
+    return o;
+  }
+
+  function percentile(arr, q) { // numpy linear
+    const s = Float32Array.from(arr).sort();
+    const n = s.length; if (!n) return 0;
+    const idx = (n - 1) * q / 100, lo = Math.floor(idx), hi = Math.min(n - 1, lo + 1);
+    return s[lo] + (s[hi] - s[lo]) * (idx - lo);
+  }
+
+  // 面積平均縮小（同 OpenCV INTER_AREA 縮小）
+  function resizeArea(a, dw, dh) {
+    const o = img(dw, dh), sx = a.w / dw, sy = a.h / dh;
+    const wx = axisWeights(a.w, dw, sx), wy = axisWeights(a.h, dh, sy);
+    const tmp = new Float32Array(dw * a.h);
+    for (let y = 0; y < a.h; y++) for (let x = 0; x < dw; x++) {
+      let s = 0; for (const [i, wt] of wx[x]) s += a.d[y * a.w + i] * wt; tmp[y * dw + x] = s;
+    }
+    for (let y = 0; y < dh; y++) for (let x = 0; x < dw; x++) {
+      let s = 0; for (const [i, wt] of wy[y]) s += tmp[i * dw + x] * wt; o.d[y * dw + x] = s;
+    }
+    return o;
+  }
+  function axisWeights(sn, dn, sc) {
+    const out = [];
+    for (let k = 0; k < dn; k++) {
+      const f0 = k * sc, f1 = Math.min(sn, f0 + sc), list = [];
+      for (let i = Math.floor(f0); i < Math.ceil(f1 - 1e-9); i++) {
+        const wt = Math.min(f1, i + 1) - Math.max(f0, i);
+        if (wt > 1e-9) list.push([i, wt / (f1 - f0)]);
+      }
+      out.push(list);
+    }
+    return out;
+  }
+  // 雙線性（同 OpenCV INTER_LINEAR）
+  function resizeLinear(a, dw, dh) {
+    const o = img(dw, dh), sx = a.w / dw, sy = a.h / dh;
+    for (let y = 0; y < dh; y++) {
+      let fy = (y + 0.5) * sy - 0.5, y0 = Math.floor(fy), ty = fy - y0;
+      if (y0 < 0) { y0 = 0; ty = 0; } if (y0 >= a.h - 1) { y0 = a.h - 1; ty = 0; }
+      const y1 = Math.min(a.h - 1, y0 + 1);
+      for (let x = 0; x < dw; x++) {
+        let fx = (x + 0.5) * sx - 0.5, x0 = Math.floor(fx), tx = fx - x0;
+        if (x0 < 0) { x0 = 0; tx = 0; } if (x0 >= a.w - 1) { x0 = a.w - 1; tx = 0; }
+        const x1 = Math.min(a.w - 1, x0 + 1);
+        const v00 = a.d[y0 * a.w + x0], v01 = a.d[y0 * a.w + x1], v10 = a.d[y1 * a.w + x0], v11 = a.d[y1 * a.w + x1];
+        o.d[y * dw + x] = (v00 * (1 - tx) + v01 * tx) * (1 - ty) + (v10 * (1 - tx) + v11 * tx) * ty;
+      }
+    }
+    return o;
+  }
+  function resize(a, dw, dh) { return (a.w < dw || a.h < dh) ? resizeLinear(a, dw, dh) : resizeArea(a, dw, dh); }
+
+  // 高斯模糊（BORDER_REFLECT_101）
+  function gaussKernel(ks, sigma) {
+    if (sigma <= 0) sigma = 0.3 * ((ks - 1) * 0.5 - 1) + 0.8;
+    const k = new Float32Array(ks), c = (ks - 1) / 2; let s = 0;
+    for (let i = 0; i < ks; i++) { k[i] = Math.exp(-((i - c) ** 2) / (2 * sigma * sigma)); s += k[i]; }
+    for (let i = 0; i < ks; i++) k[i] /= s; return k;
+  }
+  function refl(i, n) { if (n === 1) return 0; while (i < 0 || i >= n) { if (i < 0) i = -i; if (i >= n) i = 2 * n - 2 - i; } return i; }
+  function gaussianBlur(a, ks, sigma) {
+    if (!ks) ks = (Math.round(sigma * 8 + 1)) | 1;
+    const k = gaussKernel(ks, sigma), r = (ks - 1) / 2, t = new Float32Array(a.w * a.h), o = img(a.w, a.h);
+    for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) {
+      let s = 0; for (let i = -r; i <= r; i++) s += a.d[y * a.w + refl(x + i, a.w)] * k[i + r]; t[y * a.w + x] = s;
+    }
+    for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) {
+      let s = 0; for (let i = -r; i <= r; i++) s += t[refl(y + i, a.h) * a.w + x] * k[i + r]; o.d[y * a.w + x] = s;
+    }
+    return o;
+  }
+
+  // 1D 滑動最小/最大（視窗超出邊界的部分忽略）
+  function slide1D(src, n, stride, off, r, isMax, out) {
+    // 簡單單調佇列
+    const q = new Int32Array(n); let head = 0, tail = 0, nextIn = 0;
+    for (let i = 0; i < n; i++) {
+      const hiIdx = Math.min(n - 1, i + r);
+      while (nextIn <= hiIdx) {
+        const v = src[off + nextIn * stride];
+        while (tail > head) {
+          const u = src[off + q[tail - 1] * stride];
+          if (isMax ? u <= v : u >= v) tail--; else break;
+        }
+        q[tail++] = nextIn++;
+      }
+      while (q[head] < i - r) head++;
+      out[off + i * stride] = src[off + q[head] * stride];
+    }
+  }
+  function morphRect(a, k, isMax) {
+    const r = (k - 1) >> 1, t = new Float32Array(a.w * a.h), o = img(a.w, a.h);
+    for (let y = 0; y < a.h; y++) slide1D(a.d, a.w, 1, y * a.w, r, isMax, t);
+    for (let x = 0; x < a.w; x++) slide1D(t, a.h, a.w, x, r, isMax, o.d);
+    return o;
+  }
+  function tophat(a, k) {
+    const op = morphRect(morphRect(a, k, false), k, true), o = img(a.w, a.h);
+    for (let i = 0; i < o.d.length; i++) o.d[i] = a.d[i] - op.d[i];
+    return o;
+  }
+  // 橢圓 15x15 膨脹（同 OpenCV MORPH_ELLIPSE）
+  const ELL = (function () {
+    const ks = 15, r = 7, c = 7, rows = [];
+    for (let i = 0; i < ks; i++) {
+      const dy = i - r; let j1 = 0, j2 = 0;
+      if (Math.abs(dy) <= r) { const dx = Math.round(c * Math.sqrt((r * r - dy * dy) / (r * r))); j1 = Math.max(c - dx, 0); j2 = Math.min(c + dx + 1, ks); }
+      rows.push([dy, j1 - c, j2 - 1 - c]);
+    }
+    return rows;
+  })();
+  function dilateEllipse(a) {
+    const o = img(a.w, a.h);
+    // 先做每列的水平滑動最大（各半寬），再組合
+    const halfs = [...new Set(ELL.map(r => r[2]))];
+    const hmax = {};
+    for (const hw of halfs) {
+      const t = new Float32Array(a.w * a.h);
+      for (let y = 0; y < a.h; y++) slide1D(a.d, a.w, 1, y * a.w, hw, true, t);
+      hmax[hw] = t;
+    }
+    for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) {
+      let m = -Infinity;
+      for (const [dy, , hw] of ELL) {
+        const yy = y + dy; if (yy < 0 || yy >= a.h || hw < 0) continue;
+        const v = hmax[hw][yy * a.w + x]; if (v > m) m = v;
+      }
+      o.d[y * a.w + x] = m;
+    }
+    return o;
+  }
+  function dilate3(a) { return morphRect(a, 3, true); }
+
+  // 連通區塊（BFS，依掃描順序編號），回傳 {n, lab, st:[[x,y,w,h,area]...]}（st[0] 為背景）
+  function components(bin, w, h, conn) {
+    const lab = new Int32Array(w * h), st = [[0, 0, w, h, 0]], q = new Int32Array(w * h);
+    let n = 1;
+    const nb = conn === 4 ? [[1, 0], [-1, 0], [0, 1], [0, -1]] : [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+    for (let s = 0; s < w * h; s++) {
+      if (!bin[s] || lab[s]) continue;
+      let head = 0, tail = 0; q[tail++] = s; lab[s] = n;
+      let x0 = w, y0 = h, x1 = -1, y1 = -1, area = 0;
+      while (head < tail) {
+        const p = q[head++], px = p % w, py = (p / w) | 0; area++;
+        if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
+        for (const [dx, dy] of nb) {
+          const nx = px + dx, ny = py + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const np = ny * w + nx;
+          if (bin[np] && !lab[np]) { lab[np] = n; q[tail++] = np; }
+        }
+      }
+      st.push([x0, y0, x1 - x0 + 1, y1 - y0 + 1, area]); n++;
+    }
+    return { n, lab, st };
+  }
+
+  // 精確歐氏距離轉換（到最近 0 像素）
+  function edt(mask, w, h) {
+    const INF = 1e20, f = new Float64Array(Math.max(w, h)), d = new Float64Array(Math.max(w, h));
+    const v = new Int32Array(Math.max(w, h)), z = new Float64Array(Math.max(w, h) + 1);
+    const g = new Float64Array(w * h);
+    for (let i = 0; i < w * h; i++) g[i] = mask[i] ? INF : 0;
+    function pass(n) {
+      let k = 0; v[0] = 0; z[0] = -INF; z[1] = INF;
+      for (let q = 1; q < n; q++) {
+        let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+        while (s <= z[k]) { k--; s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]); }
+        k++; v[k] = q; z[k] = s; z[k + 1] = INF;
+      }
+      k = 0;
+      for (let q = 0; q < n; q++) { while (z[k + 1] < q) k++; d[q] = (q - v[k]) ** 2 + f[v[k]]; }
+    }
+    for (let x = 0; x < w; x++) { for (let y = 0; y < h; y++) f[y] = g[y * w + x]; pass(h); for (let y = 0; y < h; y++) g[y * w + x] = d[y]; }
+    for (let y = 0; y < h; y++) { for (let x = 0; x < w; x++) f[x] = g[y * w + x]; pass(w); for (let x = 0; x < w; x++) g[y * w + x] = d[x]; }
+    const o = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) o[i] = Math.sqrt(g[i]);
+    return o;
+  }
+
+  // ------------------------------------------------------------ 找 A/W
+  function holes(bin, w, h) {
+    const W2 = w + 2, H2 = h + 2, inv = new Uint8Array(W2 * H2).fill(1);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) inv[(y + 1) * W2 + x + 1] = bin[y * w + x] ? 0 : 1;
+    const c = components(inv, W2, H2, 4); let cnt = 0;
+    for (let i = 1; i < c.n; i++) {
+      const [x, y, ww, hh, a] = c.st[i];
+      if (x > 0 && y > 0 && x + ww < W2 && y + hh < H2 && a > 4) cnt++;
+    }
+    return cnt;
+  }
+
+  function locateAW(v) {
+    const long = Math.max(v.w, v.h);
+    let scale = 1, vs = v;
+    if (long > 1400) { scale = 1400 / long; vs = resizeArea(v, Math.round(v.w * scale), Math.round(v.h * scale)); }
+    const w = vs.w, h = vs.h;
+    const k = Math.max(15, Math.floor(Math.min(h, w) / 12) | 1);
+    const th = tophat(vs, k);
+    let best = null;
+    const bin = new Uint8Array(w * h);
+    for (const t of [30, 45, 60, 80, 100, 125, 150, 180]) {
+      for (let i = 0; i < w * h; i++) bin[i] = th.d[i] > t ? 1 : 0;
+      const { n, lab, st } = components(bin, w, h, 8);
+      const cands = [];
+      for (let i = 1; i < n; i++) {
+        const [x, y, cw, ch, area] = st[i];
+        if (ch < 10 || cw < 8 || ch > h * 0.25) continue;
+        if (x <= 1 || y <= 1 || x + cw >= w - 1 || y + ch >= h - 1) continue;
+        const ar = cw / ch, fill = area / (cw * ch);
+        if (!(ar > 0.6 && ar < 1.6) || !(fill > 0.2 && fill < 0.8)) continue;
+        cands.push(i);
+      }
+      const holeCache = {};
+      const holeOf = (i) => {
+        if (holeCache[i] !== undefined) return holeCache[i];
+        const [x, y, cw, ch] = st[i], m = new Uint8Array(cw * ch);
+        for (let r = 0; r < ch; r++) for (let c = 0; c < cw; c++) m[r * cw + c] = lab[(y + r) * w + x + c] === i ? 1 : 0;
+        return (holeCache[i] = holes(m, cw, ch));
+      };
+      for (const i of cands) {
+        const [xa, ya, wa, ha] = st[i];
+        for (const j of cands) {
+          if (i === j) continue;
+          const [xw, yw, ww, hw] = st[j];
+          if (xw <= xa + wa) continue;
+          if (Math.abs(ha - hw) > 0.2 * Math.max(ha, hw)) continue;
+          const cyA = ya + ha / 2, cyW = yw + hw / 2;
+          if (Math.abs(cyA - cyW) > 0.25 * ha) continue;
+          const gap = xw - (xa + wa);
+          if (!(gap > 0.15 * ha && gap < 2.0 * ha)) continue;
+          if (holeOf(i) !== 1 || holeOf(j) !== 0) continue;
+          const x0 = Math.max(0, xa - ha), y0 = Math.max(0, Math.min(ya, yw) - (ha >> 1));
+          const x1 = Math.min(w, xw + ww + ha), y1 = Math.min(h, Math.max(ya + ha, yw + hw) + (ha >> 1));
+          const reg = []; for (let r = y0; r < y1; r++) for (let c = x0; c < x1; c++) reg.push(vs.d[r * w + c]);
+          const bg = percentile(reg, 30);
+          const fgv = []; for (let r = 0; r < ha; r++) for (let c = 0; c < wa; c++) if (lab[(ya + r) * w + xa + c] === i) fgv.push(vs.d[(ya + r) * w + xa + c]);
+          const fg = percentile(fgv, 90);
+          const contrast = (fg - bg) / (fg + 1);
+          const cdist = Math.abs((xa + xw + ww) / 2 - w / 2) / w + Math.abs(cyA - h / 2) / h;
+          const score = contrast - 0.5 * cdist;
+          if (best === null || score > best[0] + 1e-6 || (Math.abs(score - best[0]) < 0.02 && ha * wa > best[3]))
+            best = [score, [xa, ya, wa, ha], [xw, yw, ww, hw], ha * wa, t];
+        }
+      }
+    }
+    if (!best) return null;
+    const inv = 1 / scale, up = (b) => b.map(c => Math.round(c * inv));
+    const bA = up(best[1]), bW = up(best[2]), gap = bW[0] - (bA[0] + bA[2]);
+    return [refineBox(v, bA, gap), refineBox(v, bW, gap)];
+  }
+
+  function refineBox(v, box, gap) {
+    const [x, y, w, h] = box;
+    const ex = Math.max(2, Math.min(Math.floor(0.45 * h), Math.floor(gap * 0.6)));
+    const ey = Math.max(2, Math.floor(0.45 * h));
+    const x0 = Math.max(0, x - ex), y0 = Math.max(0, y - ey);
+    const x1 = Math.min(v.w, x + w + ex), y1 = Math.min(v.h, y + h + ey);
+    let win = crop(v, x0, y0, x1 - x0, y1 - y0);
+    const sig = Math.max(0.6, h / 40);
+    win = gaussianBlur(win, 0, sig);
+    const bg = percentile(win.d, 20);
+    const inner = []; for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
+      const yy = y - y0 + r, xx = x - x0 + c; if (yy < win.h && xx < win.w) inner.push(win.d[yy * win.w + xx]);
+    }
+    const hi = percentile(inner, 95), thr = 0.15 * Math.max(hi - bg, 1);
+    const m = new Uint8Array(win.w * win.h);
+    for (let i = 0; i < m.length; i++) m[i] = (win.d[i] - bg) > thr ? 1 : 0;
+    const { n, lab, st } = components(m, win.w, win.h, 8);
+    if (n <= 1) return box;
+    const counts = new Int32Array(n);
+    for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
+      const yy = y - y0 + r, xx = x - x0 + c; if (yy < win.h && xx < win.w) counts[lab[yy * win.w + xx]]++;
+    }
+    counts[0] = 0; let bi = 0; for (let i = 1; i < n; i++) if (counts[i] > counts[bi]) bi = i;
+    if (!bi) return box;
+    const [bx, by, bw, bh] = st[bi];
+    if (bw > 1.5 * w || bh > 1.5 * h) return box;
+    return [bx + x0, by + y0, bw, bh];
+  }
+
+  // ------------------------------------------------------------ 單字分析
+  function normalizeChar(v, box) {
+    const [x, y, w, h] = box;
+    const pad = Math.max(2, Math.floor(0.08 * Math.max(w, h)));
+    const x0 = Math.max(0, x - pad), y0 = Math.max(0, y - pad);
+    const x1 = Math.min(v.w, x + w + pad), y1 = Math.min(v.h, y + h + pad);
+    let c = resize(crop(v, x0, y0, x1 - x0, y1 - y0), SIZE, SIZE);
+    c = gaussianBlur(c, 5, 1.0);
+    const bg = percentile(c.d, 10), hi = percentile(c.d, 95), den = Math.max(hi - bg, 1e-3);
+    const rel = new Float32Array(SIZE * SIZE);
+    for (let i = 0; i < rel.length; i++) rel[i] = Math.min(1.2, Math.max(0, (c.d[i] - bg) / den));
+    return { rel, box: [x0, y0, x1 - x0, y1 - y0] };
+  }
+
+  function charMask(rel, maskThr, localRatio) {
+    const lm = dilateEllipse(img(SIZE, SIZE, rel)).d, N = SIZE * SIZE;
+    const m = new Uint8Array(N);
+    for (let i = 0; i < N; i++) m[i] = (rel[i] > maskThr && rel[i] >= localRatio * lm[i]) ? 1 : 0;
+    const { n, lab, st } = components(m, SIZE, SIZE, 8);
+    if (n <= 1) return m;
+    let big = 0; for (let i = 1; i < n; i++) big = Math.max(big, st[i][4]);
+    const keep = new Uint8Array(N);
+    for (let i = 0; i < N; i++) if (lab[i] && st[lab[i]][4] >= 0.1 * big) keep[i] = 1;
+    return keep;
+  }
+
+  function ridgeRef(dist) {
+    const dl = dilate3(img(SIZE, SIZE, dist)).d, vals = [];
+    for (let i = 0; i < dist.length; i++) if (dist[i] >= dl[i] && dist[i] > 1) vals.push(dist[i]);
+    return vals.length ? percentile(vals, 75) : 0;
+  }
+
+  function analyseChar(rel, p, golden) {
+    const N = SIZE * SIZE;
+    const mask = charMask(rel, MASK_THR, LOCAL_RATIO);
+    const dist = edt(mask, SIZE, SIZE);
+    const dref = ridgeRef(dist);
+    const core = new Uint8Array(N); let coreArea = 0;
+    for (let i = 0; i < N; i++) if (mask[i] && dist[i] >= dref * CORE_DEPTH) { core[i] = 1; coreArea++; }
+    const res = { core_area: coreArea, dark_ratio: 0, dark_box: null, missing: 0, mask, core, dark: null };
+    if (!coreArea) { res.dark_ratio = 1; return res; }
+    const dk = new Uint8Array(N);
+    for (let i = 0; i < N; i++) dk[i] = core[i] && rel[i] < p.dark_thr ? 1 : 0;
+    const c = components(dk, SIZE, SIZE, 8);
+    if (c.n > 1) {
+      let bi = 1; for (let i = 2; i < c.n; i++) if (c.st[i][4] > c.st[bi][4]) bi = i;
+      res.dark_ratio = c.st[bi][4] / coreArea;
+      res.dark_box = c.st[bi].slice(0, 4);
+      res.dark = new Uint8Array(N); for (let i = 0; i < N; i++) if (c.lab[i] === bi) res.dark[i] = 1;
+    }
+    if (golden) {
+      const g = new Uint8Array(N);
+      for (let i = 0; i < N; i++) g[i] = golden[i] > 0.5 ? 1 : 0;
+      const gd = edt(g, SIZE, SIZE), gref = ridgeRef(gd);
+      let tot = 0, miss = 0;
+      for (let i = 0; i < N; i++) if (gd[i] >= gref * 0.6) { tot++; if (rel[i] < 0.35) miss++; }
+      res.missing = tot ? miss / tot : 0;
+    }
+    return res;
+  }
+
+  // ------------------------------------------------------------ 整張判定
+  function inspect(v, params, golden, roi) {
+    const p = Object.assign({}, DEFAULT_PARAMS, params || {});
+    let loc;
+    if (roi) {
+      const [rx, ry, rw, rh] = roi;
+      loc = locateAW(crop(v, rx, ry, rw, rh));
+      if (loc) loc = loc.map(b => [b[0] + rx, b[1] + ry, b[2], b[3]]);
+    } else loc = locateAW(v);
+    if (!loc) return { ok: false, reason: '找不到 A/W 字符', A: null, W: null };
+    const out = { ok: true, reason: '' }, reasons = [];
+    const mh = Math.min(loc[0][3], loc[1][3]);
+    if (mh < MIN_HEIGHT) reasons.push(`字符太小（${mh} px < ${MIN_HEIGHT} px），請拉近或提高解析度`);
+    ['A', 'W'].forEach((name, k) => {
+      const { rel, box } = normalizeChar(v, loc[k]);
+      const g = golden ? golden[name] : null;
+      const r = analyseChar(rel, p, g);
+      r.rel = rel; r.box = box;
+      const bad = [];
+      if (r.dark_ratio > p.area_max) bad.push(`${name} 黑影 ${(r.dark_ratio * 100).toFixed(1)}%`);
+      if (r.missing > MISSING_MAX) bad.push(`${name} 缺筆 ${(r.missing * 100).toFixed(0)}%`);
+      r.ng = bad.length > 0; reasons.push(...bad); out[name] = r;
+    });
+    out.ok = reasons.length === 0;
+    out.reason = reasons.length ? reasons.join('；') : 'A、W 無黑影';
+    return out;
+  }
+
+  function darkBoxInImage(r) {
+    if (!r || !r.dark_box) return null;
+    const [x, y, w, h] = r.dark_box, [bx, by, bw, bh] = r.box, sx = bw / SIZE, sy = bh / SIZE;
+    return [Math.floor(bx + x * sx), Math.floor(by + y * sy), Math.max(1, Math.floor(w * sx)), Math.max(1, Math.floor(h * sy))];
+  }
+
+  function buildGolden(vs) {
+    const acc = { A: [], W: [] };
+    for (const v of vs) {
+      const loc = locateAW(v); if (!loc) continue;
+      ['A', 'W'].forEach((n, k) => acc[n].push(charMask(normalizeChar(v, loc[k]).rel, MASK_THR, LOCAL_RATIO)));
+    }
+    if (!acc.A.length) return null;
+    const g = {};
+    for (const n of ['A', 'W']) {
+      const m = new Float32Array(SIZE * SIZE);
+      for (const a of acc[n]) for (let i = 0; i < m.length; i++) m[i] += a[i] / acc[n].length;
+      g[n] = m;
+    }
+    g.count = acc.A.length;
+    return g;
+  }
+
+  const api = { SIZE, DEFAULT_PARAMS, brightnessRGBA, locateAW, inspect, buildGolden, darkBoxInImage, img };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.AWCore = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>
+{
+const EMBED = {"golden": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAECAgICAgICAgICAgICAgICAgICAgICAgIC/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+AgICAgIBAQAAAAAAAAAAAAAAAAAAAAAAAgICAgICAgICAgICAgICAgL+/v7+/v7+/v7+/v7+/v7//////////////////////////////////////////////////////v7+/v4CAQEAAAAAAAAAAAAAAAAAAAABAgICAv7+/v////////////////////////////////////////////////////////////////////////////////////////7+/v7+AgEAAAAAAAAAAAAAAAAAAAACAgL+/v/////////////////////////////////////////////////////////////////////////////////////////////+/v7+/gEAAAAAAAAAAAAAAAAAAAECAv7+///////////////////////////////////////////////////////////////////////////////////////////////+/v7+/gEAAAAAAAAAAAAAAAAAAAECAv7////////////////////////////////////////////////////////////////////////////////////////////////+/v7+/gEAAAAAAAAAAAAAAAAAAAECAv7//////////////////////////////////////////////////////////////////////////////////////////////////v7+/gEAAAAAAAAAAAAAAAAAAAECAv7//////////////////////////////////////////////////////////////////////////////////////////////////v7+/gIAAAAAAAAAAAAAAAAAAAECAv///////////////////////////////////////////////////////////////////////////////////////////////////v7+/gIAAAAAAAAAAAAAAAAAAAECAv///////////////////////////////////////////////////////////////////////////////////////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv///////////////////////////////////////////////////////////////////////////////////////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv///////////////////////////////////////////////////////////////////////////////////////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv///////////////////////v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v///////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv///////////////////////gICAgICAgICAgICAgICAgICAgICAgEBAQEBAgICAQEBAgICAgIBAgICAv7//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv/////////////////////+AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQAAAAABAQEBAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv/////////////////////+AQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv/////////////////////9AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv/////////////////////9AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////9AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////9AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////9AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////9AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////9AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQL///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+/QEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQL///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQL///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+/QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAgL///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+/QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAgL///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7//////////////////////QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAv7///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7//////////////////////v4CAgICAgICAgICAgEBAgICAgICAgECAgICAgICAgIC/gICAgICAgIC//////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAgL///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAgL///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAgL///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////7+/v7+/v7+/v7+/v////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7////////////////////////////+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7///////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7///////////////////////4CAQEBAQEBAQEAAAAAAQEBAQAAAAEBAQEBAQEBAQEBAQEAAAACAgICAv////////////////////7+/v78AAAAAAAAAAAAAAAAAAECAgL//////////////////////QEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQL///////////////////7+/v78AAAAAAAAAAAAAAAAAAECAgL////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQL///////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQL+//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////4CAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEC/////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv7+//////////////////7+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEC/////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv7+//////////////////7+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEC///////////////+/v7+/v78AAAAAAAAAAAAAAAAAAECAgL+//////////////////7+AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQED//////////////7+/v7+/v78AAAAAAAAAAAAAAAAAAACAgL+/v/////////////////+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAED///////////+/v7+/v7+/v78AAAAAAAAAAAAAAAAAAACAgL+/v7////////////////9AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAv7+/v7+/v7+/v7+/v7+/v4AAAAAAAAAAAAAAAAAAAACAgL+/v7+/v////////7+/v4BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAv7+/v7+/v7+/v7+/v7+/v4AAAAAAAAAAAAAAAAAAAACAgL+/v7+/v7+/v7+/v7+/v4BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAv7+/v7+/v7+/v7+/v7+/gIAAAAAAAAAAAAAAAAAAAACAgL+/v7+/v7+/v7+/v7+/v0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgL+/v7+/v7+/v7+/v7+AgEAAAAAAAAAAAAAAAAAAAACAgIC/v7+/v7+/v7+/v7+/vwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgICAgICAgICAgICAgICAgAAAAAAAAAAAAAAAAAAAAAAAgICAgICAgICAgICAgIBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAICAgICAgICAgICAgIBAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEAAAECAgEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgIBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAICAgICAgICAgEAAAAAAAAAAAAAAAAAAAAAAAABAgIC/v7+/v7+/v7+/v0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAICAv7+/v7+/v7+/v7+/AAAAAAAAAAAAAAAAAAAAAECAv7+/v7+/v7+/v7+/v78AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQL+/v7+/v7+/v7+/v7+/gAAAAAAAAAAAAAAAAAAAAIC/v7+/v7+/v7+/v7+/v79AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgL+/v7+/v7+/v7+/v7+/v0AAAAAAAAAAAAAAAAAAQIC/v7+/v7+/v7+/v7+/v79AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgL+/v7//////v7+/v7+/v0AAAAAAAAAAAAAAAAAAQIC/v7+/v7+/v7+/v7+/v7+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAv/////////////+/v7+/v0AAAAAAAAAAAAAAAAAAQIC/v7+/v7+/v/////////+/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAv///////////////v7+/v4AAAAAAAAAAAAAAAAAAQIC/v7+/v7+///////////+/QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAv////////////////7+/v4BAAAAAAAAAAAAAAAAAAIC/v7+/v7////////////+/QEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv////////////////7+/v4BAAAAAAAAAAAAAAAAAAIC/v7+/v/////////////+/QEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v4BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/QEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v0BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v0BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v0AAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v4BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v4BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v79AAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v4BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v4BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0AAAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0AAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0AAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAABAv7+/v7+AQEAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAEC/v7///////4BAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAQL+///////////+/QAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAEBAv7//////////////v79AAAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAQL+//////////////////7+/QAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAABAv7//////////////////////v0AAAAAAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAEC/v///////////////////////v79AAAAAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAABAgL+//////////////////////////7+/gAAAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEBAAAAAAECAv/////////////////////////////+/v4BAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAQEC/v7+///////////////+/gEBAQEBAAAAAQL+/////////////////////////////////v7+AgAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEBAAACAv7////////////////////////////////////+/v4BAAAAAQEBAv///////////////////v79AAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEBAQIC/v////////////////////////////////////////7+AgAAAQEBAv///////////////////v4BAAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEC//7////////////////////////////////////////////+/v4BAQEBAv///////////////////v4BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/gIBAQL///////////////////////////////////////////////////7+AgECA////////////////////v4BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/gICAv/////////////////////////////////////////////////////+/gIC/////////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+/////////////////v7+//////////////////////////////////////////////////////////7+/////////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+/////////////////////////////////////////////////////////////////////////////////////////////////////v4BAAAAAAAAAAAAAAAAAAIC/v7+/////////////////////////////////////////////////////////////////////////////////////////////////////v4BAAAAAAAAAAAAAAAAAAICAv7+/////////////////////////////////////////////////////////////////////////////////////////////////////v4BAAAAAAAAAAAAAAAAAAEC/v7+/////////////////////////////////////////////////v7//////////////////////////////////////////////////v4AAAAAAAAAAAAAAAAAAAEC/v7+//////////////////////////////////////////////79AQICA////////////////////////////////////////////////v4AAAAAAAAAAAAAAAAAAQIC/v7+/////////////////////////////////////////////v0BAQEBAgP//////////////////////////////////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+///////////////////////////////////////////+AQEBAQEBAgID/////////////////////////////////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+/////////////////////////////////////////v0BAQEBAQAAAQICA////////////////////////////////////////////v79AAAAAAAAAAAAAAAAAQIC/v7+///////////////////////////////////////+/QEBAQEAAAAAAAACAgP//////////////////////////////////////////v79AAAAAAAAAAAAAAAAAAEC/v7+/////////////////////////////////////v79AQEBAQAAAAAAAAAAAAIC/////////////////////////////////////////v79AAAAAAAAAAAAAAAAAAEC/v7+///////////////////////////////////+/QEBAQEAAAAAAAAAAAAAAAABAv///////////////////////////////////////v4BAAAAAAAAAAAAAAAAAAEC/v7+//////////////////////////////////79AQEBAQAAAAAAAAAAAAAAAAAAAAIC//////////////////////////////////////4BAAAAAAAAAAAAAAAAAAIC/v7+/////////////////////////////////v0BAQEBAAAAAAAAAAAAAAAAAAAAAAAAAgL///////////////////////////////////4BAAAAAAAAAAAAAAAAAAIC/v7+//////////////////////////////7+AQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAEC//////////////////////////////////79AAAAAAAAAAAAAAAAAQIC/v7+/////////////////////////////v0BAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgP///////////////////////////////79AAAAAAAAAAAAAAAAAQIC/v7+//////////////////////////7+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAID//////////////////////////////79AAAAAAAAAAAAAAAAAQIC/v7+/v///////////////////////v79AQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACA/////////////////////////////79AAAAAAAAAAAAAAAAAQIC/v7+/v/////////////////////+/gEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgP///////////////////////////79AAAAAAAAAAAAAAAAAAEC/v7+/v////////////////////7+AQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIC//////////////////////////4BAAAAAAAAAAAAAAAAAAECAv7+/v/////////////////+/gEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgP///////////////////////4BAAAAAAAAAAAAAAAAAAECAv7+/v////////////////4BAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEC//////////////////////4BAAAAAAAAAAAAAAAAAAECAv7+/v///////////////gEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv7///////////////////4BAAAAAAAAAAAAAAAAAAECAv7+/v/////////////+AQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEC/v///////////////v4BAAAAAAAAAAAAAAAAAAECAv7+/v///////////v0BAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQL//////////////v4BAAAAAAAAAAAAAAAAAAECAv7+/v/////////+/QEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEC/////////////v4BAAAAAAAAAAAAAAAAAAECAv7+/v////////4BAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgP//////////v4BAAAAAAAAAAAAAAAAAAECAv7+/v///////gEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQID///////+/v0BAAAAAAAAAAAAAAAAAAECAv7+/v////7+AQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBA/////7+/v0AAAAAAAAAAAAAAAAAAAECAv7+/v7//v0BAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQL+/v7+/v0AAAAAAAAAAAAAAAAAAAECAv7+/v7+/QEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEC/v7+/gEAAAAAAAAAAAAAAAAAAAECAv7+/v0AAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAgICAQAAAAAAAAAAAAAAAAAAAAEBAgL+AAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAAAAAAAAAAAAAAAAAAAAAAABAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"};
+const C = window.AWCore, S = C.SIZE, PDEF = C.DEFAULT_PARAMS, HMAX = 10;
+const VERSION = 'v1.2.1', VDATE = '2026-12-01';
+// 儲存位置固定不變，更新工具（換新版 HTML）時舊資料會保留
+const KEY = { hist: 'aw_hist', stats: 'aw_stats', ver: 'aw_ver' };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (m) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const store = { get(k){ try { return JSON.parse(localStorage.getItem(k)); } catch(e){ return null; } }, set(k,v){ try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch(e){ return false; } } };
+const pad = (n) => String(n).padStart(2, '0');
+const fmtT = (d) => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+const pct = (x) => (x*100).toFixed(1) + '%';
+const V = (ok) => ok ? 'PASS' : 'NG';
+
+// ---------- 狀態
+const params = Object.assign({}, PDEF);
+const GOLDEN = (() => { const u = Uint8Array.from(atob(EMBED.golden), c => c.charCodeAt(0)), A = new Float32Array(S*S), W = new Float32Array(S*S); for (let i=0;i<S*S;i++){ A[i]=u[i]/255; W[i]=u[S*S+i]/255; } return {A, W}; })();
+let hist = (store.get(KEY.hist) || []).filter(h => h && h.t).slice(-HMAX);
+const dayOf = (t) => fmtT(new Date(t)).slice(0, 10);
+let stats = store.get(KEY.stats);
+if (!stats || typeof stats.total !== 'number') {      // 第一次使用統計：把舊版留下的紀錄併入
+  stats = { since: hist.length ? hist[0].t : Date.now(), total: 0, pass: 0, ng: 0, days: {} };
+  for (const h of hist) countIn(h.ok, h.t);
+  store.set(KEY.stats, stats);
+}
+store.set(KEY.ver, VERSION);
+function countIn(ok, t) {
+  const d = dayOf(t), day = stats.days[d] || (stats.days[d] = { total: 0, pass: 0, ng: 0 });
+  stats.total++; day.total++; if (ok) { stats.pass++; day.pass++; } else { stats.ng++; day.ng++; }
+  const ks = Object.keys(stats.days).sort(); while (ks.length > 90) delete stats.days[ks.shift()];
+}
+let drag = null, items = [], cur = -1, roi = null, roiMode = false, live = null;
+
+// ---------- 影像處理
+const work = document.createElement('canvas'), wctx = work.getContext('2d', { willReadFrequently: true });
+function toV(src, w, h) {
+  const k = Math.min(1, 2200 / Math.max(w, h)), W = Math.round(w*k), H = Math.round(h*k);
+  work.width = W; work.height = H; wctx.drawImage(src, 0, 0, W, H);
+  return { v: C.brightnessRGBA(wctx.getImageData(0, 0, W, H).data, W, H), k };
+}
+function roiFor(it) {
+  if (!roi) return null;
+  const x = Math.max(0, Math.round(roi[0]*it.k)), y = Math.max(0, Math.round(roi[1]*it.k));
+  const w = Math.min(it.v.w - x, Math.round(roi[2]*it.k)), h = Math.min(it.v.h - y, Math.round(roi[3]*it.k));
+  return w > 20 && h > 10 ? [x, y, w, h] : null;
+}
+function run(it) { const t = performance.now(); it.res = C.inspect(it.v, params, GOLDEN, roiFor(it)); it.ms = Math.round(performance.now() - t); }
+const loadImg = (src) => new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = no; im.src = src; });
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+// 紀錄縮圖：A、W 特寫並畫上標記
+function recordThumb(src, it) {
+  const res = it.res, c = document.createElement('canvas'), x = c.getContext('2d');
+  let sx = 0, sy = 0, sw = it.w, sh = it.h;
+  if (res && res.A) {
+    const b = [res.A.box, res.W.box].map(q => q.map(v => v / it.k));
+    const x0 = Math.min(b[0][0], b[1][0]), y0 = Math.min(b[0][1], b[1][1]), x1 = Math.max(b[0][0]+b[0][2], b[1][0]+b[1][2]), y1 = Math.max(b[0][1]+b[0][3], b[1][1]+b[1][3]);
+    const m = (y1 - y0) * 0.5; sx = Math.max(0, x0 - m*1.6); sy = Math.max(0, y0 - m); sw = Math.min(it.w - sx, x1 - x0 + m*3.2); sh = Math.min(it.h - sy, y1 - y0 + 2*m);
+  }
+  const s = Math.min(1.5, 720 / sw, 240 / sh); c.width = Math.round(sw*s); c.height = Math.round(sh*s);
+  if (!res || !res.A) { const s2 = Math.min(720/it.w, 240/it.h); c.width = Math.round(it.w*s2); c.height = Math.round(it.h*s2); x.drawImage(src, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.85); }
+  const s3 = c.width / sw; x.drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  const R = (b, col, lw) => { x.strokeStyle = col; x.lineWidth = lw; x.strokeRect((b[0]/it.k - sx)*s3, (b[1]/it.k - sy)*s3, b[2]/it.k*s3, b[3]/it.k*s3); };
+  for (const n of ['A','W']) { const q = res[n]; R(q.box, q.ng ? '#ff3b3b' : '#19c37d', 3); const d = C.darkBoxInImage(q); if (d && q.dark_ratio > 0) R(d, '#ffd400', 3); }
+  return c.toDataURL('image/jpeg', 0.85);
+}
+function addHistory(it, src) {
+  const r = it.res;
+  hist.push({ t: Date.now(), name: it.name, ok: r.ok, a: r.A ? r.A.dark_ratio : null, w: r.W ? r.W.dark_ratio : null, reason: r.reason, img: recordThumb(src, it) });
+  hist = hist.slice(-HMAX);
+  while (!store.set(KEY.hist, hist) && hist.length > 1) hist.shift();
+  countIn(r.ok, Date.now()); store.set(KEY.stats, stats);
+  renderLog(); renderStats();
+}
+
+async function addSources(list, record) {
+  if (!list.length) return;
+  stopCam(); $('busy').style.display = 'grid';
+  const first = items.length;
+  for (let i = 0; i < list.length; i++) {
+    $('busy').textContent = `檢測中… ${i+1} / ${list.length}`; await tick();
+    try {
+      const im = await loadImg(list[i].src);
+      const { v, k } = toV(im, im.naturalWidth, im.naturalHeight);
+      const it = { name: list[i].name, src: list[i].src, im, w: im.naturalWidth, h: im.naturalHeight, v, k };
+      run(it); items.push(it);
+      if (record) addHistory(it, im);
+    } catch (e) { $('msgR').textContent = `無法讀取：${list[i].name}`; }
+  }
+  $('busy').style.display = 'none';
+  if (items.length > first) select(items.length - 1 === first ? first : first);
+  renderAll();
+}
+function filesToSources(fl) { return [...fl].filter(f => /^image\//.test(f.type) || /\.(jfif|jpe?g|png|bmp|webp)$/i.test(f.name)).map(f => ({ name: f.webkitRelativePath || f.name, src: URL.createObjectURL(f) })); }
+
+// ---------- 畫面
+const cv = $('cv'), ctx = cv.getContext('2d'), cz = $('cz'), zctx = cz.getContext('2d');
+let view = null;
+function fit(c, x) { const r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1; c.width = Math.round(r.width*dpr); c.height = Math.round(r.height*dpr); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.fillStyle = '#000'; x.fillRect(0, 0, r.width, r.height); return r; }
+function msg(x, r, t) { x.fillStyle = '#9aa3ad'; x.font = '15px "Noto Sans TC",sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(t, r.width/2, r.height/2); x.textAlign = 'start'; x.textBaseline = 'alphabetic'; }
+// 依來源範圍 (sx,sy,sw,sh) 畫影像與標記
+function paint(x, src, it, sx, sy, sw, sh, dx, dy, dw, dh, lw) {
+  const s = Math.min(dw / sw, dh / sh), ox = dx + (dw - sw*s)/2, oy = dy + (dh - sh*s)/2;
+  x.drawImage(src, sx, sy, sw, sh, ox, oy, sw*s, sh*s);
+  const rect = (b, col, w, dash) => { x.setLineDash(dash || []); x.strokeStyle = col; x.lineWidth = w; x.strokeRect(ox + (b[0]/it.k - sx)*s, oy + (b[1]/it.k - sy)*s, b[2]/it.k*s, b[3]/it.k*s); x.setLineDash([]); };
+  const res = it.res;
+  if (res && res.A) for (const n of ['A','W']) {
+    const q = res[n]; rect(q.box, q.ng ? '#ff3b3b' : '#19c37d', lw);
+    const d = C.darkBoxInImage(q); if (d && q.dark_ratio > 0) rect(d, '#ffd400', lw + 0.5);
+  }
+  return { s, ox, oy, rect };
+}
+function draw() {
+  const r = fit(cv, ctx), rz = fit(cz, zctx);
+  const it = live ? live.it : items[cur];
+  if (!it) { view = null; msg(ctx, r, '請按「開啟圖片」或「拍照檢測」開始'); msg(zctx, rz, 'A、W 放大特寫與判讀結果會顯示在這裡'); return; }
+  const src = live ? live.video : it.im;
+  // 上：整張照片
+  const t = paint(ctx, src, it, 0, 0, it.w, it.h, 0, 0, r.width, r.height, 2);
+  view = { s: t.s, ox: t.ox, oy: t.oy, sx: 0, sy: 0 };
+  if (roi) t.rect(roi.map(c => c*it.k), '#5ce1ff', 1.5, [6, 4]);
+  if (drag) { ctx.strokeStyle = '#5ce1ff'; ctx.setLineDash([6,4]); ctx.strokeRect(drag.x0, drag.y0, drag.x1-drag.x0, drag.y1-drag.y0); ctx.setLineDash([]); }
+  // 下：字符放大 ＋ 旁邊判讀結果
+  const res = it.res, vw = Math.max(130, Math.min(rz.width * 0.34, 300)), iw = rz.width - vw;
+  if (res && res.A) {
+    const b = [res.A.box, res.W.box].map(q => q.map(c => c / it.k));
+    const x0 = Math.min(b[0][0], b[1][0]), y0 = Math.min(b[0][1], b[1][1]), x1 = Math.max(b[0][0]+b[0][2], b[1][0]+b[1][2]), y1 = Math.max(b[0][1]+b[0][3], b[1][1]+b[1][3]);
+    const m = (y1 - y0) * 0.35, sx = Math.max(0, x0 - m), sy = Math.max(0, y0 - m), sw = Math.min(it.w - sx, x1 - x0 + 2*m), sh = Math.min(it.h - sy, y1 - y0 + 2*m);
+    paint(zctx, src, it, sx, sy, sw, sh, 0, 0, iw, rz.height, 3);
+  } else msg(zctx, { width: iw, height: rz.height }, '找不到 A/W 字符');
+  // 判讀結果面板
+  const ok = res && res.ok, col = ok ? '#19c37d' : '#ff3b3b';
+  zctx.fillStyle = ok ? '#0c2a1d' : '#2e0f10'; zctx.fillRect(iw, 0, vw, rz.height);
+  zctx.fillStyle = col; zctx.fillRect(iw, 0, 4, rz.height);
+  const big = Math.min(rz.height * 0.42, vw * (ok ? 0.33 : 0.42));
+  zctx.font = `800 ${big}px "Barlow Condensed",sans-serif`; zctx.textAlign = 'center'; zctx.textBaseline = 'middle';
+  zctx.fillText(res ? V(ok) : '—', iw + vw/2 + 2, rz.height * 0.40);
+  zctx.font = `${Math.max(12, Math.min(15, vw/12))}px "Noto Sans TC",sans-serif`; zctx.fillStyle = '#e9ecef';
+  if (res && res.A) { zctx.fillText(`A 黑影 ${pct(res.A.dark_ratio)}`, iw + vw/2 + 2, rz.height * 0.72); zctx.fillText(`W 黑影 ${pct(res.W.dark_ratio)}`, iw + vw/2 + 2, rz.height * 0.72 + 20); }
+  else if (res) zctx.fillText(res.reason, iw + vw/2 + 2, rz.height * 0.75);
+  zctx.textAlign = 'start'; zctx.textBaseline = 'alphabetic';
+}
+function detail(canvas, q) {
+  const c = canvas.getContext('2d'), im = c.createImageData(S, S);
+  for (let i = 0; i < S*S; i++) {
+    let g = Math.min(255, (q ? q.rel[i] : 0) * 255), r = g, gg = g, b = g;
+    if (q && q.core[i]) { r = g*0.45; gg = g*0.55 + 100; b = g*0.45; }
+    if (q && q.dark && q.dark[i]) { r = 255; gg = 40; b = 40; }
+    im.data.set([r, gg, b, 255], i*4);
+  }
+  c.putImageData(im, 0, 0);
+}
+function renderSide() {
+  const it = live ? live.it : items[cur], res = it && it.res;
+  $('reason').innerHTML = res ? `<span class="tag ${res.ok?'ok':'ng'}">${V(res.ok)}</span> ${esc(res.reason)}` : '載入影像開始檢測';
+  $('fname').textContent = it ? `${it.name}${it.ms != null ? `　${it.ms} ms` : ''}` : '';
+  for (const n of ['A','W']) {
+    const q = res && res[n]; detail($('c'+n), q);
+    $('t'+n).textContent = q ? `黑影 ${pct(q.dark_ratio)}` : '—';
+  }
+}
+function renderStrip() {
+  $('strip').innerHTML = items.map((it, i) => `<div class="th${i===cur?' cur':''}" data-i="${i}"><img src="${esc(it.src)}" alt=""><em class="${it.res.ok?'ok':'ng'}">${V(it.res.ok)}</em><div>${esc(it.name)}</div></div>`).join('');
+  const c = $('strip').querySelector('.cur'); if (c) c.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function renderLog() {
+  const n = hist.length, ng = hist.filter(h => !h.ok).length;
+  $('sum').innerHTML = n ? `共<b>${n}</b>筆　PASS<b class="ok">${n-ng}</b>　NG<b class="ng">${ng}</b>` : '';
+  $('log').innerHTML = n ? hist.map((h, i) => {
+    const d = new Date(h.t), [day, tm] = fmtT(d).split(' ');
+    return `<div class="rec${i===n-1?' new':''}">
+      <div class="no">${i+1}</div>
+      <time datetime="${d.toISOString()}">${tm}<small>${day}${i===n-1?'　最新':''}</small></time>
+      <img src="${h.img}" alt="第 ${i+1} 筆標記影像" data-h="${i}">
+      <div class="info">
+        <div class="l1"><span class="tag ${h.ok?'ok':'ng'}">${V(h.ok)}</span><span class="val">A 黑影 ${h.a==null?'—':pct(h.a)}</span><span class="val">W 黑影 ${h.w==null?'—':pct(h.w)}</span></div>
+        <div class="nm">${esc(h.name)}</div>
+        <div class="why">${esc(h.reason)}</div>
+      </div></div>`;
+  }).join('') : '<div class="empty">尚無紀錄。開啟圖片、拍照或用相機記錄後，會依時間顯示在這裡（最多 10 筆）。</div>';
+}
+function renderStats() {
+  const y = (o) => o.total ? (o.pass / o.total * 100).toFixed(1) + '%' : '—';
+  const today = stats.days[dayOf(Date.now())] || { total: 0, pass: 0, ng: 0 };
+  const row = (lb, o) => `<div class="lb">${lb}</div><div><b>${o.total}</b></div><div><b class="ok">${o.pass}</b></div><div><b class="ng">${o.ng}</b></div><div><b>${y(o)}</b></div>`;
+  $('stat').innerHTML = `<div></div><div class="h">總數</div><div class="h">PASS</div><div class="h">NG</div><div class="h">良率</div>` + row('今日', today) + row('累計', stats);
+  $('since').textContent = `累計自 ${dayOf(stats.since)}`;
+}
+function renderAll() { draw(); renderSide(); renderStrip(); renderLog(); renderStats(); }
+function select(i) { if (!items.length) return; cur = (i + items.length) % items.length; draw(); renderSide(); renderStrip(); }
+function rerunAll() { for (const it of items) run(it); draw(); renderSide(); renderStrip(); }
+
+// ---------- 開檔與切換
+$('fOpen').onchange = (e) => { addSources(filesToSources(e.target.files), true); e.target.value = ''; };
+$('fDir').onchange = (e) => { addSources(filesToSources(e.target.files), true); e.target.value = ''; };
+$('fCap').onchange = (e) => { addSources(filesToSources(e.target.files).map(s => ({ ...s, name: '拍照 ' + fmtT(new Date()) })), true); e.target.value = ''; };
+$('bPrev').onclick = () => select(cur - 1); $('bNext').onclick = () => select(cur + 1);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') $('modal').hidden = true;
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'ArrowLeft') select(cur - 1); if (e.key === 'ArrowRight') select(cur + 1);
+  if (e.key === ' ' && live) { e.preventDefault(); snap(); }
+});
+$('strip').onclick = (e) => { const t = e.target.closest('.th'); if (t) select(+t.dataset.i); };
+$('log').onclick = (e) => { const t = e.target.closest('img[data-h]'); if (!t) return; const h = hist[+t.dataset.h]; $('mImg').src = h.img; $('mTxt').textContent = `${+t.dataset.h + 1}. ${fmtT(new Date(h.t))}　${V(h.ok)}　${h.name}`; $('modal').hidden = false; };
+$('modal').onclick = () => { $('modal').hidden = true; };
+
+// ---------- 點擊放大 / ROI
+cv.addEventListener('pointerdown', (e) => {
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (roiMode) { drag = { x0: x, y0: y, x1: x, y1: y }; cv.setPointerCapture(e.pointerId); return; }
+});
+cv.addEventListener('pointermove', (e) => { if (!drag) return; const r = cv.getBoundingClientRect(); drag.x1 = e.clientX - r.left; drag.y1 = e.clientY - r.top; draw(); });
+cv.addEventListener('pointerup', () => {
+  if (!drag || !view) { drag = null; return; }
+  const it = live ? live.it : items[cur], toI = (cx, cy) => [(cx - view.ox)/view.s + view.sx, (cy - view.oy)/view.s + view.sy];
+  const [a, b] = toI(Math.min(drag.x0, drag.x1), Math.min(drag.y0, drag.y1)), [c, d] = toI(Math.max(drag.x0, drag.x1), Math.max(drag.y0, drag.y1));
+  drag = null;
+  if (it && c - a > 10 && d - b > 5) roi = [Math.max(0, a), Math.max(0, b), Math.min(it.w, c) - Math.max(0, a), Math.min(it.h, d) - Math.max(0, b)];
+  roiMode = false; $('bRoi').classList.remove('on'); $('bRoiClr').hidden = !roi; $('hint').textContent = '←/→ 切換';
+  rerunAll();
+});
+$('bRoi').onclick = () => { roiMode = !roiMode; $('bRoi').classList.toggle('on', roiMode); $('hint').textContent = roiMode ? '在照片上拖出包含 A、W 的區域' : '←/→ 切換'; draw(); };
+$('bRoiClr').onclick = () => { roi = null; $('bRoiClr').hidden = true; rerunAll(); };
+
+// ---------- 即時相機
+function note(html) { const n = $('note'); if (!html) { n.hidden = true; return; } n.innerHTML = html + '<button class="x" aria-label="關閉">✕</button>'; n.hidden = false; n.querySelector('.x').onclick = () => { n.hidden = true; }; }
+function camHelp(e) {
+  const inFrame = (() => { try { return window.top !== window.self; } catch (x) { return true; } })();
+  const mobile = /Android|iPhone|iPad/i.test(navigator.userAgent);
+  const n = e && e.name;
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+    return mobile
+      ? '<b>這個開啟方式不允許使用相機。</b>手機從「檔案」直接開啟 HTML 時，瀏覽器不開放即時相機。請改用 <b>📷 拍照檢測</b>：拍一張就判定一張，效果相同。'
+      : '<b>這個開啟方式不允許使用相機。</b>請在檔案總管對 <b>AW_AOI.html</b> 按右鍵 →「開啟檔案」→ 選 <b>Google Chrome</b> 或 <b>Microsoft Edge</b>。';
+  if (n === 'NotAllowedError' || n === 'SecurityError')
+    return inFrame
+      ? '<b>在 Claude 網頁版中無法使用相機。</b>電腦請直接用 Chrome／Edge 開啟 <b>AW_AOI.html</b> 檔；手機請改用 <b>📷 拍照檢測</b>。'
+      : '<b>相機權限被拒絕。</b>請點網址列左側的 <b>相機／鎖頭圖示</b>，把「相機」改成 <b>允許</b>，再重新整理頁面。也請確認 Windows「設定 → 隱私權與安全性 → 相機」已允許瀏覽器使用相機。';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError' || n === 'DevicesNotFoundError')
+    return '<b>找不到相機。</b>請確認電腦已接上攝影機（USB 攝影機請重新插拔），再按一次 🎥 即時相機。';
+  if (n === 'NotReadableError' || n === 'TrackStartError' || n === 'AbortError')
+    return '<b>相機正被其他程式使用。</b>請先關閉 Teams、LINE、Zoom、相機 App 等程式，再按一次 🎥 即時相機。';
+  return `<b>無法開啟相機</b>（${esc(n || '未知原因')}）。請改用 <b>📷 拍照檢測</b>，或換用 Chrome／Edge 開啟 AW_AOI.html。`;
+}
+async function startCam() {
+  note('');
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { note(camHelp(null)); return; }
+  $('bCam').textContent = '… 開啟相機中';
+  try {
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }); }
+    catch (e1) { if (e1.name === 'OverconstrainedError' || e1.name === 'NotFoundError' || e1.name === 'NotReadableError') stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false }); else throw e1; }
+    const video = document.createElement('video'); video.playsInline = true; video.muted = true; video.srcObject = stream; await video.play();
+    live = { stream, video, it: null, last: 0 }; $('bCam').textContent = '■ 停止相機'; $('bSnap').hidden = false;
+    loop();
+  } catch (e) { $('bCam').textContent = '🎥 即時相機'; note(camHelp(e)); }
+}
+function loop() {
+  if (!live) return;
+  const now = performance.now(), vd = live.video;
+  if (vd.videoWidth && now - live.last > 250) {
+    live.last = now;
+    const { v, k } = toV(vd, vd.videoWidth, vd.videoHeight);
+    const it = { name: '即時相機', w: vd.videoWidth, h: vd.videoHeight, v, k }; run(it); live.it = it; renderSide();
+  }
+  draw(); requestAnimationFrame(loop);
+}
+function stopCam() { if (!live) return; live.stream.getTracks().forEach(t => t.stop()); live = null; $('bCam').textContent = '🎥 即時相機'; $('bSnap').hidden = true; renderAll(); }
+function snap() {
+  if (!live || !live.it) return;
+  const vd = live.video, c = document.createElement('canvas'); c.width = vd.videoWidth; c.height = vd.videoHeight; c.getContext('2d').drawImage(vd, 0, 0);
+  const it = Object.assign({}, live.it, { name: '相機 ' + fmtT(new Date()), src: c.toDataURL('image/jpeg', 0.9) });
+  addHistory(it, c);
+  loadImg(it.src).then(im => { it.im = im; items.push(it); renderStrip(); });
+  $('msgR').textContent = `已記錄：${it.name}（${V(it.res.ok)}）`;
+}
+$('bCam').onclick = () => live ? stopCam() : startCam();
+$('bSnap').onclick = snap;
+
+// ---------- 匯出
+function table(sep) {
+  const q = (s) => sep === ',' ? `"${String(s).replace(/"/g, '""')}"` : String(s).replace(/\t/g, ' ');
+  const head = ['序號', '時間', '判定', 'A黑影%', 'W黑影%', '原因', '檔名'];
+  return [head.join(sep)].concat(hist.map((h, i) => [i+1, q(fmtT(new Date(h.t))), V(h.ok), h.a == null ? '' : (h.a*100).toFixed(1), h.w == null ? '' : (h.w*100).toFixed(1), q(h.reason), q(h.name)].join(sep))).join('\r\n');
+}
+$('bCopy').onclick = async () => { try { await navigator.clipboard.writeText(table('\t')); $('msgR').textContent = `已複製 ${hist.length} 筆，可直接貼到 Excel。`; } catch (e) { $('msgR').textContent = '此開啟方式不允許複製，請改用「下載 CSV」。'; } };
+$('bDl').onclick = () => { try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + table(',')], { type: 'text/csv' })); a.download = `AOI紀錄_${fmtT(new Date()).replace(/[: ]/g, '').slice(0, 13)}.csv`; document.body.appendChild(a); a.click(); a.remove(); $('msgR').textContent = '已下載。若沒有反應，代表此開啟方式不允許下載，請用「複製紀錄」。'; } catch (e) { $('msgR').textContent = '此開啟方式不允許下載，請用「複製紀錄」。'; } };
+$('bClr').onclick = () => { if ($('bClr').dataset.arm) { hist = []; store.set(KEY.hist, hist); renderLog(); $('msgR').textContent = '紀錄已清除。'; delete $('bClr').dataset.arm; $('bClr').textContent = '清除紀錄'; } else { $('bClr').dataset.arm = 1; $('bClr').textContent = '再按一次確認清除'; setTimeout(() => { delete $('bClr').dataset.arm; $('bClr').textContent = '清除紀錄'; }, 3000); } };
+
+const ro = new ResizeObserver(() => draw()); ro.observe($('pTop')); ro.observe($('pBot'));
+$('bStatClr').onclick = () => {
+  const b = $('bStatClr');
+  if (b.dataset.arm) { stats = { since: Date.now(), total: 0, pass: 0, ng: 0, days: {} }; store.set(KEY.stats, stats); renderStats(); delete b.dataset.arm; b.textContent = '累計歸零'; }
+  else { b.dataset.arm = 1; b.textContent = '再按一次確認歸零'; setTimeout(() => { delete b.dataset.arm; b.textContent = '累計歸零'; }, 3000); }
+};
+$('ver').textContent = VERSION;
+$('foot').textContent = `A/W 燈點黑影檢測 ${VERSION}（${VDATE}）　·　紀錄與統計存在這台裝置的瀏覽器，更新工具後仍會保留`;
+renderAll();
+}
+</script>
+</body>
+</html>
