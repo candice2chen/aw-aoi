@@ -43,6 +43,7 @@ button.on{background:var(--hl);border-color:var(--hl);color:#111}
 .pane canvas{position:absolute;inset:0;width:100%;height:100%}
 .pane.top{aspect-ratio:16/9;max-height:52vh}
 .pane.bot{aspect-ratio:16/5;min-height:140px}
+.exp{position:absolute;left:10px;bottom:8px;font-size:12px;color:#ffe08a;background:#000b;padding:2px 8px;border-radius:5px;pointer-events:none;max-width:60%}
 .cap{position:absolute;left:10px;top:8px;font-size:12px;color:#cfd3d8;background:#000a;padding:1px 8px;border-radius:5px;pointer-events:none}
 .viewer .hint{position:absolute;left:10px;bottom:8px;font-size:13px;color:#aab;pointer-events:none;background:#0009;padding:2px 8px;border-radius:6px}
 .viewer .busy{position:absolute;inset:0;display:none;place-items:center;color:#fff;background:#0008;font-size:15px;z-index:2;border-radius:14px}
@@ -65,11 +66,11 @@ button.on{background:var(--hl);border-color:var(--hl);color:#111}
 .th.cur{border-color:var(--acc)}
 .th img{width:100%;height:62px;object-fit:cover;border-radius:7px;display:block}
 .th em{position:absolute;top:6px;right:6px;font:800 13px "Barlow Condensed";font-style:normal;padding:1px 6px;border-radius:4px;color:#fff;background:#555}
-.th em.ok{background:var(--ok)}.th em.ng{background:var(--ng)}
+.th em.ok{background:var(--ok)}.th em.ng{background:var(--ng)}.th em.rt{background:#e69a00}
 .th div{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:2px 2px 0}
 .head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 16px;margin-bottom:10px}
 .sum{font-size:14px;color:var(--mute)}.sum b{font:800 20px "Barlow Condensed";margin:0 2px}
-.sum .ok{color:var(--ok)}.sum .ng{color:var(--ng)}
+.sum .ok{color:var(--ok)}.sum .ng{color:var(--ng)}.sum .rt{color:#c98500}
 .log{display:flex;flex-direction:column;gap:0}
 .rec{display:grid;grid-template-columns:40px 130px 220px minmax(0,1fr);gap:4px 14px;align-items:center;padding:10px 4px;border-top:1px solid var(--line)}
 .rec.new{background:color-mix(in srgb,var(--acc) 8%,transparent)}
@@ -83,7 +84,7 @@ button.on{background:var(--hl);border-color:var(--hl);color:#111}
 .rec .val{font-size:14px;font-variant-numeric:tabular-nums}
 .rec .why{font-size:13px;color:var(--mute)}
 .tag{font:800 15px "Barlow Condensed";padding:1px 8px;border-radius:4px;color:#fff}
-.tag.ok{background:var(--ok)}.tag.ng{background:var(--ng)}
+.tag.ok{background:var(--ok)}.tag.ng{background:var(--ng)}.tag.rt{background:#e69a00}
 .empty{color:var(--mute);font-size:14px;padding:14px 4px;border-top:1px solid var(--line)}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .msg{font-size:14px;color:var(--mute);margin-top:8px;min-height:1.4em}
@@ -125,7 +126,7 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
 <div class="main">
   <div class="viewer" id="viewer">
     <div class="pane top" id="pTop"><canvas id="cv"></canvas><div class="cap">整張照片</div><div class="hint" id="hint">←/→ 切換</div></div>
-    <div class="pane bot" id="pBot"><canvas id="cz"></canvas><div class="cap">字符放大</div></div>
+    <div class="pane bot" id="pBot"><canvas id="cz"></canvas><div class="cap">字符放大</div><div class="exp" id="expTxt" hidden></div></div>
     <div class="busy" id="busy">檢測中…</div>
   </div>
   <div class="side">
@@ -186,6 +187,8 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
   const DEFAULT_PARAMS = { dark_thr: 0.78, area_max: 0.04 };
   // 固定常數（已依照片/PASS、照片/NG 校正）
   const CORE_DEPTH = 0.60, MASK_THR = 0.15, LOCAL_RATIO = 0.35, MISSING_MAX = 0.06, MIN_HEIGHT = 16;
+  // 曝光檢查：過曝（筆劃核心死白比例）與太暗（核心最亮處）
+  const SAT_MAX = 0.85, DARK_MIN = 40, SAT_LEVEL = 250;
 
   // ------------------------------------------------------------ 基本影像運算
   // 影像物件：{w, h, d: Float32Array}
@@ -497,7 +500,7 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
     const bg = percentile(c.d, 10), hi = percentile(c.d, 95), den = Math.max(hi - bg, 1e-3);
     const rel = new Float32Array(SIZE * SIZE);
     for (let i = 0; i < rel.length; i++) rel[i] = Math.min(1.2, Math.max(0, (c.d[i] - bg) / den));
-    return { rel, box: [x0, y0, x1 - x0, y1 - y0] };
+    return { rel, box: [x0, y0, x1 - x0, y1 - y0], raw: c.d };
   }
 
   function charMask(rel, maskThr, localRatio) {
@@ -548,6 +551,7 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
   }
 
   // ------------------------------------------------------------ 整張判定
+  // verdict：PASS／NG／RETAKE（重拍：找不到字、字太小、過曝、太暗）
   function inspect(v, params, golden, roi) {
     const p = Object.assign({}, DEFAULT_PARAMS, params || {});
     let loc;
@@ -556,22 +560,35 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
       loc = locateAW(crop(v, rx, ry, rw, rh));
       if (loc) loc = loc.map(b => [b[0] + rx, b[1] + ry, b[2], b[3]]);
     } else loc = locateAW(v);
-    if (!loc) return { ok: false, reason: '找不到 A/W 字符', A: null, W: null };
-    const out = { ok: true, reason: '' }, reasons = [];
-    const mh = Math.min(loc[0][3], loc[1][3]);
-    if (mh < MIN_HEIGHT) reasons.push(`字符太小（${mh} px < ${MIN_HEIGHT} px），請拉近或提高解析度`);
+    if (!loc) {
+      const dark = percentile(v.d, 99.5) < DARK_MIN * 1.5;
+      return { ok: false, verdict: 'RETAKE', A: null, W: null, exposure: { state: dark ? 'dark' : 'ok', sat: 0, peak: 0 },
+        reason: dark ? '畫面太暗，找不到 A/W 字符，請靠近或增加亮度' : '找不到 A/W 字符，請對準或框選 ROI' };
+    }
+    const out = { ok: false, verdict: '', reason: '' }, defects = [];
     ['A', 'W'].forEach((name, k) => {
-      const { rel, box } = normalizeChar(v, loc[k]);
+      const { rel, box, raw } = normalizeChar(v, loc[k]);
       const g = golden ? golden[name] : null;
       const r = analyseChar(rel, p, g);
       r.rel = rel; r.box = box;
+      const cv = []; for (let i = 0; i < r.core.length; i++) if (r.core[i]) cv.push(raw[i]);
+      r.sat = cv.length ? cv.filter(x => x >= SAT_LEVEL).length / cv.length : 0;
+      r.peak = cv.length ? percentile(cv, 95) : 0;
       const bad = [];
       if (r.dark_ratio > p.area_max) bad.push(`${name} 黑影 ${(r.dark_ratio * 100).toFixed(1)}%`);
       if (r.missing > MISSING_MAX) bad.push(`${name} 缺筆 ${(r.missing * 100).toFixed(0)}%`);
-      r.ng = bad.length > 0; reasons.push(...bad); out[name] = r;
+      r.ng = bad.length > 0; defects.push(...bad); out[name] = r;
     });
-    out.ok = reasons.length === 0;
-    out.reason = reasons.length ? reasons.join('；') : 'A、W 無黑影';
+    const sat = Math.max(out.A.sat, out.W.sat), peak = Math.min(out.A.peak, out.W.peak);
+    const state = sat > SAT_MAX ? 'over' : peak < DARK_MIN ? 'dark' : 'ok';
+    out.exposure = { state, sat, peak };
+    const h = Math.min(loc[0][3], loc[1][3]);
+    if (h < MIN_HEIGHT) { out.verdict = 'RETAKE'; out.reason = `字符太小（${h} px），請拉近或提高解析度`; }
+    else if (state === 'dark') { out.verdict = 'RETAKE'; out.reason = `太暗（字符亮度 ${peak.toFixed(0)}），請靠近或增加亮度`; }
+    else if (state === 'over') { out.verdict = 'RETAKE'; out.reason = `過曝（字符 ${(sat * 100).toFixed(0)}% 死白），無法確認黑影，請降低亮度後重拍`; }
+    else if (defects.length) { out.verdict = 'NG'; out.reason = defects.join('；'); }
+    else { out.verdict = 'PASS'; out.reason = 'A、W 無黑影'; }
+    out.ok = out.verdict === 'PASS';
     return out;
   }
 
@@ -598,7 +615,7 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
     return g;
   }
 
-  const api = { SIZE, DEFAULT_PARAMS, brightnessRGBA, locateAW, inspect, buildGolden, darkBoxInImage, img };
+  const api = { SIZE, DEFAULT_PARAMS, SAT_MAX, DARK_MIN, brightnessRGBA, locateAW, inspect, buildGolden, darkBoxInImage, img };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.AWCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
@@ -606,7 +623,7 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
 {
 const EMBED = {"golden": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAECAgICAgICAgICAgICAgICAgICAgICAgIC/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+AgICAgIBAQAAAAAAAAAAAAAAAAAAAAAAAgICAgICAgICAgICAgICAgL+/v7+/v7+/v7+/v7+/v7//////////////////////////////////////////////////////v7+/v4CAQEAAAAAAAAAAAAAAAAAAAABAgICAv7+/v////////////////////////////////////////////////////////////////////////////////////////7+/v7+AgEAAAAAAAAAAAAAAAAAAAACAgL+/v/////////////////////////////////////////////////////////////////////////////////////////////+/v7+/gEAAAAAAAAAAAAAAAAAAAECAv7+///////////////////////////////////////////////////////////////////////////////////////////////+/v7+/gEAAAAAAAAAAAAAAAAAAAECAv7////////////////////////////////////////////////////////////////////////////////////////////////+/v7+/gEAAAAAAAAAAAAAAAAAAAECAv7//////////////////////////////////////////////////////////////////////////////////////////////////v7+/gEAAAAAAAAAAAAAAAAAAAECAv7//////////////////////////////////////////////////////////////////////////////////////////////////v7+/gIAAAAAAAAAAAAAAAAAAAECAv///////////////////////////////////////////////////////////////////////////////////////////////////v7+/gIAAAAAAAAAAAAAAAAAAAECAv///////////////////////////////////////////////////////////////////////////////////////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv///////////////////////////////////////////////////////////////////////////////////////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv///////////////////////////////////////////////////////////////////////////////////////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv///////////////////////v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v///////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv///////////////////////gICAgICAgICAgICAgICAgICAgICAgEBAQEBAgICAQEBAgICAgIBAgICAv7//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv/////////////////////+AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQAAAAABAQEBAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv/////////////////////+AQEBAQEBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv/////////////////////9AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv/////////////////////9AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////9AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////9AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////9AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////9AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////9AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv/////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQL//////////////////v7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQL///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+/QEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQL///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAQL///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+/QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAgL///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7////////////////////+/QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAgL///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7//////////////////////QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAv7///////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7//////////////////////v4CAgICAgICAgICAgEBAgICAgICAgECAgICAgICAgIC/gICAgICAgIC//////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAgL///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAgL///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAgL///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////////////////////////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAACAv7///////////////////////////////////////////////////////7+/v7+/v7+/v7+/v////////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7////////////////////////////+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7///////////////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7///////////////////////4CAQEBAQEBAQEAAAAAAQEBAQAAAAEBAQEBAQEBAQEBAQEAAAACAgICAv////////////////////7+/v78AAAAAAAAAAAAAAAAAAECAgL//////////////////////QEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQL///////////////////7+/v78AAAAAAAAAAAAAAAAAAECAgL////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQL///////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQL+//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////4CAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7////////////////////+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v78AAAAAAAAAAAAAAAAAAACAv7////////////////////+AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEC//////////////////7+/v78AAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQIC//////////////////7+/v4AAAAAAAAAAAAAAAAAAAECAv7///////////////////7+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEC/////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv7+//////////////////7+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEC/////////////////v7+/v4AAAAAAAAAAAAAAAAAAAECAv7+//////////////////7+AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEC///////////////+/v7+/v78AAAAAAAAAAAAAAAAAAECAgL+//////////////////7+AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQED//////////////7+/v7+/v78AAAAAAAAAAAAAAAAAAACAgL+/v/////////////////+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAED///////////+/v7+/v7+/v78AAAAAAAAAAAAAAAAAAACAgL+/v7////////////////9AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAv7+/v7+/v7+/v7+/v7+/v4AAAAAAAAAAAAAAAAAAAACAgL+/v7+/v////////7+/v4BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAv7+/v7+/v7+/v7+/v7+/v4AAAAAAAAAAAAAAAAAAAACAgL+/v7+/v7+/v7+/v7+/v4BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAv7+/v7+/v7+/v7+/v7+/gIAAAAAAAAAAAAAAAAAAAACAgL+/v7+/v7+/v7+/v7+/v0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgL+/v7+/v7+/v7+/v7+AgEAAAAAAAAAAAAAAAAAAAACAgIC/v7+/v7+/v7+/v7+/vwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgICAgICAgICAgICAgICAgAAAAAAAAAAAAAAAAAAAAAAAgICAgICAgICAgICAgIBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAICAgICAgICAgICAgIBAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEAAAECAgEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgIBAQEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAICAgICAgICAgEAAAAAAAAAAAAAAAAAAAAAAAABAgIC/v7+/v7+/v7+/v0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAICAv7+/v7+/v7+/v7+/AAAAAAAAAAAAAAAAAAAAAECAv7+/v7+/v7+/v7+/v78AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQL+/v7+/v7+/v7+/v7+/gAAAAAAAAAAAAAAAAAAAAIC/v7+/v7+/v7+/v7+/v79AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgL+/v7+/v7+/v7+/v7+/v0AAAAAAAAAAAAAAAAAAQIC/v7+/v7+/v7+/v7+/v79AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgL+/v7//////v7+/v7+/v0AAAAAAAAAAAAAAAAAAQIC/v7+/v7+/v7+/v7+/v7+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAv/////////////+/v7+/v0AAAAAAAAAAAAAAAAAAQIC/v7+/v7+/v/////////+/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAv///////////////v7+/v4AAAAAAAAAAAAAAAAAAQIC/v7+/v7+///////////+/QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAv////////////////7+/v4BAAAAAAAAAAAAAAAAAAIC/v7+/v7////////////+/QEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv////////////////7+/v4BAAAAAAAAAAAAAAAAAAIC/v7+/v/////////////+/QEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v4BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/QEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v0BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v0BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v0AAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v4BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v4BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v79AAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v4BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv/////////////////+/v4BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7////////////////+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0AAAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0AAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v0AAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAABAv7+/v7+AQEAAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAAEC/v7///////4BAAAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAAAAQL+///////////+/QAAAAAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAAEBAv7//////////////v79AAAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/gEBAQEAAAAAAAAAAAAAAQL+//////////////////7+/QAAAAAAAAAAAAAAAAEBAv///////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAABAv7//////////////////////v0AAAAAAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAAAAAEC/v///////////////////////v79AAAAAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEAAAAAAAABAgL+//////////////////////////7+/gAAAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAQIC/v7+///////////////+/gEBAQEBAAAAAAECAv/////////////////////////////+/v4BAAAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAQEC/v7+///////////////+/gEBAQEBAAAAAQL+/////////////////////////////////v7+AgAAAAAAAAEBAv///////////////////v79AAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEBAAACAv7////////////////////////////////////+/v4BAAAAAQEBAv///////////////////v79AAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEBAQIC/v////////////////////////////////////////7+AgAAAQEBAv///////////////////v4BAAAAAAAAAAAAAAAAAAEC/v7+///////////////+/gEBAQEC//7////////////////////////////////////////////+/v4BAQEBAv///////////////////v4BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/gIBAQL///////////////////////////////////////////////////7+AgECA////////////////////v4BAAAAAAAAAAAAAAAAAAIC/v7+///////////////+/gICAv/////////////////////////////////////////////////////+/gIC/////////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+/////////////////v7+//////////////////////////////////////////////////////////7+/////////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+/////////////////////////////////////////////////////////////////////////////////////////////////////v4BAAAAAAAAAAAAAAAAAAIC/v7+/////////////////////////////////////////////////////////////////////////////////////////////////////v4BAAAAAAAAAAAAAAAAAAICAv7+/////////////////////////////////////////////////////////////////////////////////////////////////////v4BAAAAAAAAAAAAAAAAAAEC/v7+/////////////////////////////////////////////////v7//////////////////////////////////////////////////v4AAAAAAAAAAAAAAAAAAAEC/v7+//////////////////////////////////////////////79AQICA////////////////////////////////////////////////v4AAAAAAAAAAAAAAAAAAQIC/v7+/////////////////////////////////////////////v0BAQEBAgP//////////////////////////////////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+///////////////////////////////////////////+AQEBAQEBAgID/////////////////////////////////////////////v4BAAAAAAAAAAAAAAAAAQIC/v7+/////////////////////////////////////////v0BAQEBAQAAAQICA////////////////////////////////////////////v79AAAAAAAAAAAAAAAAAQIC/v7+///////////////////////////////////////+/QEBAQEAAAAAAAACAgP//////////////////////////////////////////v79AAAAAAAAAAAAAAAAAAEC/v7+/////////////////////////////////////v79AQEBAQAAAAAAAAAAAAIC/////////////////////////////////////////v79AAAAAAAAAAAAAAAAAAEC/v7+///////////////////////////////////+/QEBAQEAAAAAAAAAAAAAAAABAv///////////////////////////////////////v4BAAAAAAAAAAAAAAAAAAEC/v7+//////////////////////////////////79AQEBAQAAAAAAAAAAAAAAAAAAAAIC//////////////////////////////////////4BAAAAAAAAAAAAAAAAAAIC/v7+/////////////////////////////////v0BAQEBAAAAAAAAAAAAAAAAAAAAAAAAAgL///////////////////////////////////4BAAAAAAAAAAAAAAAAAAIC/v7+//////////////////////////////7+AQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAEC//////////////////////////////////79AAAAAAAAAAAAAAAAAQIC/v7+/////////////////////////////v0BAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgP///////////////////////////////79AAAAAAAAAAAAAAAAAQIC/v7+//////////////////////////7+/QEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAID//////////////////////////////79AAAAAAAAAAAAAAAAAQIC/v7+/v///////////////////////v79AQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACA/////////////////////////////79AAAAAAAAAAAAAAAAAQIC/v7+/v/////////////////////+/gEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgP///////////////////////////79AAAAAAAAAAAAAAAAAAEC/v7+/v////////////////////7+AQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIC//////////////////////////4BAAAAAAAAAAAAAAAAAAECAv7+/v/////////////////+/gEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgP///////////////////////4BAAAAAAAAAAAAAAAAAAECAv7+/v////////////////4BAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEC//////////////////////4BAAAAAAAAAAAAAAAAAAECAv7+/v///////////////gEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAv7///////////////////4BAAAAAAAAAAAAAAAAAAECAv7+/v/////////////+AQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEC/v///////////////v4BAAAAAAAAAAAAAAAAAAECAv7+/v///////////v0BAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQL//////////////v4BAAAAAAAAAAAAAAAAAAECAv7+/v/////////+/QEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEC/////////////v4BAAAAAAAAAAAAAAAAAAECAv7+/v////////4BAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgP//////////v4BAAAAAAAAAAAAAAAAAAECAv7+/v///////gEBAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQID///////+/v0BAAAAAAAAAAAAAAAAAAECAv7+/v////7+AQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBA/////7+/v0AAAAAAAAAAAAAAAAAAAECAv7+/v7//v0BAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQL+/v7+/v0AAAAAAAAAAAAAAAAAAAECAv7+/v7+/QEBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEC/v7+/gEAAAAAAAAAAAAAAAAAAAECAv7+/v0AAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAgICAQAAAAAAAAAAAAAAAAAAAAEBAgL+AAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAAAAAAAAAAAAAAAAAAAAAAABAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"};
 const C = window.AWCore, S = C.SIZE, PDEF = C.DEFAULT_PARAMS, HMAX = 10;
-const VERSION = 'v1.3', VDATE = '2026-12-02';
+const VERSION = 'v1.4', VDATE = '2026-12-02';
 // 儲存位置固定不變，更新工具（換新版 HTML）時舊資料會保留
 const KEY = { hist: 'aw_hist', stats: 'aw_stats', ver: 'aw_ver' };
 const $ = (id) => document.getElementById(id);
@@ -616,6 +633,10 @@ const pad = (n) => String(n).padStart(2, '0');
 const fmtT = (d) => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 const pct = (x) => (x*100).toFixed(1) + '%';
 const V = (ok) => ok ? 'PASS' : 'NG';
+// 判定三種結果：PASS／NG／RETAKE（重拍）；舊版紀錄沒有 v 欄位，依 ok 推回 PASS／NG
+const VD = (o) => o.v || o.verdict || (o.ok ? 'PASS' : 'NG');
+const LB = { PASS: 'PASS', NG: 'NG', RETAKE: '重拍' }, CLS = { PASS: 'ok', NG: 'ng', RETAKE: 'rt' }, COL = { PASS: '#19c37d', NG: '#ff3b3b', RETAKE: '#f0a000' };
+const tagOf = (o) => `<span class="tag ${CLS[VD(o)]}">${LB[VD(o)]}</span>`;
 
 // ---------- 狀態
 const params = Object.assign({}, PDEF);
@@ -625,7 +646,7 @@ const dayOf = (t) => fmtT(new Date(t)).slice(0, 10);
 let stats = store.get(KEY.stats);
 if (!stats || typeof stats.total !== 'number') {      // 第一次使用統計：把舊版留下的紀錄併入
   stats = { since: hist.length ? hist[0].t : Date.now(), total: 0, pass: 0, ng: 0, days: {} };
-  for (const h of hist) countIn(h.ok, h.t);
+  for (const h of hist) if (VD(h) !== 'RETAKE') countIn(h.ok, h.t);
   store.set(KEY.stats, stats);
 }
 store.set(KEY.ver, VERSION);
@@ -669,12 +690,18 @@ function recordThumb(src, it) {
   for (const n of ['A','W']) { const q = res[n]; R(q.box, q.ng ? '#ff3b3b' : '#19c37d', 3); const d = C.darkBoxInImage(q); if (d && q.dark_ratio > 0) R(d, '#ffd400', 3); }
   return c.toDataURL('image/jpeg', 0.85);
 }
+// 存檔前先讀回最新資料（其他分頁可能剛寫入），避免互相覆蓋
+function reloadData() {
+  const h = store.get(KEY.hist); if (Array.isArray(h)) hist = h.filter(x => x && x.t).slice(-HMAX);
+  const s2 = store.get(KEY.stats); if (s2 && typeof s2.total === 'number') stats = s2;
+}
 function addHistory(it, src) {
   const r = it.res;
-  hist.push({ t: Date.now(), name: it.name, ok: r.ok, a: r.A ? r.A.dark_ratio : null, w: r.W ? r.W.dark_ratio : null, reason: r.reason, img: recordThumb(src, it) });
+  reloadData();
+  hist.push({ t: Date.now(), name: it.name, ok: r.ok, v: r.verdict, a: r.A ? r.A.dark_ratio : null, w: r.W ? r.W.dark_ratio : null, reason: r.reason, img: recordThumb(src, it) });
   hist = hist.slice(-HMAX);
   while (!store.set(KEY.hist, hist) && hist.length > 1) hist.shift();
-  countIn(r.ok, Date.now()); store.set(KEY.stats, stats);
+  if (r.verdict !== 'RETAKE') { countIn(r.ok, Date.now()); store.set(KEY.stats, stats); }   // 重拍不計入生產統計
   renderLog(); renderStats();
 }
 
@@ -734,15 +761,16 @@ function draw() {
     paint(zctx, src, it, sx, sy, sw, sh, 0, 0, iw, rz.height, 3);
   } else msg(zctx, { width: iw, height: rz.height }, '找不到 A/W 字符');
   // 判讀結果面板
-  const ok = res && res.ok, col = ok ? '#19c37d' : '#ff3b3b';
-  zctx.fillStyle = ok ? '#0c2a1d' : '#2e0f10'; zctx.fillRect(iw, 0, vw, rz.height);
+  const vd = res ? VD(res) : 'PASS', ok = vd === 'PASS', col = COL[vd];
+  zctx.fillStyle = vd === 'PASS' ? '#0c2a1d' : vd === 'NG' ? '#2e0f10' : '#2e2204'; zctx.fillRect(iw, 0, vw, rz.height);
   zctx.fillStyle = col; zctx.fillRect(iw, 0, 4, rz.height);
-  const big = Math.min(rz.height * 0.42, vw * (ok ? 0.33 : 0.42));
+  const big = Math.min(rz.height * 0.42, vw * (vd === 'NG' ? 0.42 : 0.33));
   zctx.font = `800 ${big}px "Barlow Condensed",sans-serif`; zctx.textAlign = 'center'; zctx.textBaseline = 'middle';
-  zctx.fillText(res ? V(ok) : '—', iw + vw/2 + 2, rz.height * 0.40);
+  zctx.font = `800 ${big}px ${vd === 'RETAKE' ? '"Noto Sans TC",sans-serif' : '"Barlow Condensed",sans-serif'}`;
+  zctx.fillText(res ? LB[vd] : '—', iw + vw/2 + 2, rz.height * 0.40);
   zctx.font = `${Math.max(12, Math.min(15, vw/12))}px "Noto Sans TC",sans-serif`; zctx.fillStyle = '#e9ecef';
-  if (res && res.A) { zctx.fillText(`A 黑影 ${pct(res.A.dark_ratio)}`, iw + vw/2 + 2, rz.height * 0.72); zctx.fillText(`W 黑影 ${pct(res.W.dark_ratio)}`, iw + vw/2 + 2, rz.height * 0.72 + 20); }
-  else if (res) zctx.fillText(res.reason, iw + vw/2 + 2, rz.height * 0.75);
+  if (res && res.A && vd !== 'RETAKE') { zctx.fillText(`A 黑影 ${pct(res.A.dark_ratio)}`, iw + vw/2 + 2, rz.height * 0.72); zctx.fillText(`W 黑影 ${pct(res.W.dark_ratio)}`, iw + vw/2 + 2, rz.height * 0.72 + 20); }
+  else if (res) { const t = res.exposure && res.exposure.state === 'over' ? '過曝，請調暗' : res.exposure && res.exposure.state === 'dark' ? '太暗，請調亮' : res.A ? '請重拍' : '找不到 A/W'; zctx.fillText(t, iw + vw/2 + 2, rz.height * 0.75); }
   zctx.textAlign = 'start'; zctx.textBaseline = 'alphabetic';
 }
 function detail(canvas, q) {
@@ -757,7 +785,7 @@ function detail(canvas, q) {
 }
 function renderSide() {
   const it = live ? live.it : items[cur], res = it && it.res;
-  $('reason').innerHTML = res ? `<span class="tag ${res.ok?'ok':'ng'}">${V(res.ok)}</span> ${esc(res.reason)}` : '載入影像開始檢測';
+  $('reason').innerHTML = res ? `${tagOf(res)} ${esc(res.reason)}` : '載入影像開始檢測';
   $('fname').textContent = it ? `${it.name}${it.ms != null ? `　${it.ms} ms` : ''}` : '';
   for (const n of ['A','W']) {
     const q = res && res[n]; detail($('c'+n), q);
@@ -765,12 +793,12 @@ function renderSide() {
   }
 }
 function renderStrip() {
-  $('strip').innerHTML = items.map((it, i) => `<div class="th${i===cur?' cur':''}" data-i="${i}"><img src="${esc(it.src)}" alt=""><em class="${it.res.ok?'ok':'ng'}">${V(it.res.ok)}</em><div>${esc(it.name)}</div></div>`).join('');
+  $('strip').innerHTML = items.map((it, i) => `<div class="th${i===cur?' cur':''}" data-i="${i}"><img src="${esc(it.src)}" alt=""><em class="${CLS[VD(it.res)]}">${LB[VD(it.res)]}</em><div>${esc(it.name)}</div></div>`).join('');
   const c = $('strip').querySelector('.cur'); if (c) c.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 function renderLog() {
-  const n = hist.length, ng = hist.filter(h => !h.ok).length;
-  $('sum').innerHTML = n ? `共<b>${n}</b>筆　PASS<b class="ok">${n-ng}</b>　NG<b class="ng">${ng}</b>` : '';
+  const n = hist.length, ng = hist.filter(h => VD(h) === 'NG').length, rt = hist.filter(h => VD(h) === 'RETAKE').length;
+  $('sum').innerHTML = n ? `共<b>${n}</b>筆　PASS<b class="ok">${n-ng-rt}</b>　NG<b class="ng">${ng}</b>${rt ? `　重拍<b class="rt">${rt}</b>` : ''}` : '';
   $('log').innerHTML = n ? hist.map((h, i) => {
     const d = new Date(h.t), [day, tm] = fmtT(d).split(' ');
     return `<div class="rec${i===n-1?' new':''}">
@@ -778,7 +806,7 @@ function renderLog() {
       <time datetime="${d.toISOString()}">${tm}<small>${day}${i===n-1?'　最新':''}</small></time>
       <img src="${h.img}" alt="第 ${i+1} 筆標記影像" data-h="${i}">
       <div class="info">
-        <div class="l1"><span class="tag ${h.ok?'ok':'ng'}">${V(h.ok)}</span><span class="val">A 黑影 ${h.a==null?'—':pct(h.a)}</span><span class="val">W 黑影 ${h.w==null?'—':pct(h.w)}</span></div>
+        <div class="l1">${tagOf(h)}<span class="val">A 黑影 ${h.a==null?'—':pct(h.a)}</span><span class="val">W 黑影 ${h.w==null?'—':pct(h.w)}</span></div>
         <div class="nm">${esc(h.name)}</div>
         <div class="why">${esc(h.reason)}</div>
       </div></div>`;
@@ -807,7 +835,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === ' ' && live) { e.preventDefault(); snap(); }
 });
 $('strip').onclick = (e) => { const t = e.target.closest('.th'); if (t) select(+t.dataset.i); };
-$('log').onclick = (e) => { const t = e.target.closest('img[data-h]'); if (!t) return; const h = hist[+t.dataset.h]; $('mImg').src = h.img; $('mTxt').textContent = `${+t.dataset.h + 1}. ${fmtT(new Date(h.t))}　${V(h.ok)}　${h.name}`; $('modal').hidden = false; };
+$('log').onclick = (e) => { const t = e.target.closest('img[data-h]'); if (!t) return; const h = hist[+t.dataset.h]; $('mImg').src = h.img; $('mTxt').textContent = `${+t.dataset.h + 1}. ${fmtT(new Date(h.t))}　${LB[VD(h)]}　${h.name}`; $('modal').hidden = false; };
 $('modal').onclick = () => { $('modal').hidden = true; };
 
 // ---------- 點擊放大 / ROI
@@ -860,8 +888,49 @@ async function startCam() {
     catch (e1) { if (e1.name === 'OverconstrainedError' || e1.name === 'NotFoundError' || e1.name === 'NotReadableError') stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false }); else throw e1; }
     const video = document.createElement('video'); video.playsInline = true; video.muted = true; video.srcObject = stream; await video.play();
     live = { stream, video, it: null, last: 0 }; $('bCam').textContent = '■ 停止相機'; $('bSnap').hidden = false;
+    await setupExposure(stream.getVideoTracks()[0]);
     loop();
   } catch (e) { $('bCam').textContent = '🎥 即時相機'; note(camHelp(e)); }
+}
+// ---------- 即時相機自動曝光：開啟時先調暗，再依 A/W 字符亮度微調，避免過曝漏判
+const EXP = { mode: null, track: null, val: 0, min: 0, max: 0, step: 0, busy: false, last: 0 };
+async function setupExposure(track) {
+  Object.assign(EXP, { mode: null, track, busy: false, last: 0 });
+  let caps = {}; try { caps = track && track.getCapabilities ? track.getCapabilities() : {}; } catch (e) {}
+  const modes = caps.exposureMode || [];
+  if (caps.exposureCompensation && caps.exposureCompensation.max > caps.exposureCompensation.min) {
+    const c = caps.exposureCompensation;
+    Object.assign(EXP, { mode: 'comp', min: c.min, max: c.max, step: Math.max(c.step || 0.1, 0.33) });
+    if (await applyExp(Math.max(c.min, -1))) return expStatus();          // 開啟時先調暗約 1 EV
+  }
+  if (modes.includes('manual') && caps.exposureTime && caps.exposureTime.max > caps.exposureTime.min) {
+    const c = caps.exposureTime; let cur = 0; try { cur = track.getSettings().exposureTime || 0; } catch (e) {}
+    Object.assign(EXP, { mode: 'time', min: c.min, max: c.max, step: 0 });
+    if (await applyExp(Math.max(c.min, (cur || (c.min + c.max) / 8) * 0.6))) return expStatus();
+  }
+  EXP.mode = null; expStatus();
+}
+async function applyExp(v) {
+  v = Math.min(EXP.max, Math.max(EXP.min, v));
+  const c = EXP.mode === 'comp' ? { exposureMode: 'continuous', exposureCompensation: v } : { exposureMode: 'manual', exposureTime: v };
+  try { await EXP.track.applyConstraints({ advanced: [c] }); EXP.val = v; return true; } catch (e) { return false; }
+}
+function expStatus() {
+  const el = $('expTxt'); el.hidden = !live;
+  if (EXP.mode === 'comp') el.textContent = `曝光：自動控制（${EXP.val >= 0 ? '+' : ''}${EXP.val.toFixed(1)} EV）`;
+  else if (EXP.mode === 'time') el.textContent = `曝光：自動控制（快門 1/${Math.round(10000 / EXP.val)} 秒）`;
+  else el.textContent = '曝光：此裝置不支援自動調整。過曝時請點畫面上的字符測光，或把亮度調暗';
+}
+async function controlExposure(res) {
+  if (!EXP.mode || EXP.busy || !res) return;
+  const now = performance.now(); if (now - EXP.last < 700) return; EXP.last = now;
+  const e = res.exposure || {}; let dir = 0;
+  if (e.state === 'over' || e.sat > 0.5) dir = -1;                     // 死白太多 → 調暗
+  else if (e.state === 'dark' || (res.A && e.peak < 150)) dir = 1;     // 太暗 → 調亮
+  if (!dir) return;
+  const nv = EXP.mode === 'comp' ? EXP.val + dir * EXP.step : EXP.val * (dir < 0 ? 0.75 : 1.33);
+  if (Math.abs(nv - EXP.val) < 1e-6 || nv < EXP.min - 1e-6 || nv > EXP.max + 1e-6) return;
+  EXP.busy = true; await applyExp(nv); EXP.busy = false; expStatus();
 }
 function loop() {
   if (!live) return;
@@ -870,17 +939,18 @@ function loop() {
     live.last = now;
     const { v, k } = toV(vd, vd.videoWidth, vd.videoHeight);
     const it = { name: '即時相機', w: vd.videoWidth, h: vd.videoHeight, v, k }; run(it); live.it = it; renderSide();
+    controlExposure(it.res);
   }
   draw(); requestAnimationFrame(loop);
 }
-function stopCam() { if (!live) return; live.stream.getTracks().forEach(t => t.stop()); live = null; $('bCam').textContent = '🎥 即時相機'; $('bSnap').hidden = true; renderAll(); }
+function stopCam() { if (!live) return; live.stream.getTracks().forEach(t => t.stop()); live = null; EXP.mode = null; $('expTxt').hidden = true; $('bCam').textContent = '🎥 即時相機'; $('bSnap').hidden = true; renderAll(); }
 function snap() {
   if (!live || !live.it) return;
   const vd = live.video, c = document.createElement('canvas'); c.width = vd.videoWidth; c.height = vd.videoHeight; c.getContext('2d').drawImage(vd, 0, 0);
   const it = Object.assign({}, live.it, { name: '相機 ' + fmtT(new Date()), src: c.toDataURL('image/jpeg', 0.9) });
   addHistory(it, c);
   loadImg(it.src).then(im => { it.im = im; items.push(it); renderStrip(); });
-  $('msgR').textContent = `已記錄：${it.name}（${V(it.res.ok)}）`;
+  $('msgR').textContent = VD(it.res) === 'RETAKE' ? `已記錄：${it.name}（重拍：${it.res.reason}，不計入統計）` : `已記錄：${it.name}（${LB[VD(it.res)]}）`;
 }
 $('bCam').onclick = () => live ? stopCam() : startCam();
 $('bSnap').onclick = snap;
@@ -889,7 +959,7 @@ $('bSnap').onclick = snap;
 function table(sep) {
   const q = (s) => sep === ',' ? `"${String(s).replace(/"/g, '""')}"` : String(s).replace(/\t/g, ' ');
   const head = ['序號', '時間', '判定', 'A黑影%', 'W黑影%', '原因', '檔名'];
-  return [head.join(sep)].concat(hist.map((h, i) => [i+1, q(fmtT(new Date(h.t))), V(h.ok), h.a == null ? '' : (h.a*100).toFixed(1), h.w == null ? '' : (h.w*100).toFixed(1), q(h.reason), q(h.name)].join(sep))).join('\r\n');
+  return [head.join(sep)].concat(hist.map((h, i) => [i+1, q(fmtT(new Date(h.t))), LB[VD(h)], h.a == null ? '' : (h.a*100).toFixed(1), h.w == null ? '' : (h.w*100).toFixed(1), q(h.reason), q(h.name)].join(sep))).join('\r\n');
 }
 $('bCopy').onclick = async () => { try { await navigator.clipboard.writeText(table('\t')); $('msgR').textContent = `已複製 ${hist.length} 筆，可直接貼到 Excel、LINE 或微信。`; } catch (e) { openSheet('複製紀錄', '請長按下方文字 →「全選」→「複製」，再貼到 LINE、微信或 Excel。', null, table('\t')); } };
 
@@ -959,10 +1029,11 @@ async function makeReport() {
     x.fillStyle = '#000'; x.fillRect(ix, top, iw, ih);
     const im = imgs[i]; if (im) { const s2 = Math.min(iw / im.width, ih / im.height), dw = im.width*s2, dh = im.height*s2; x.drawImage(im, ix + (iw - dw)/2, top + (ih - dh)/2, dw, dh); }
     const tx = ix + iw + 24;
-    x.fillStyle = h.ok ? '#19c37d' : '#ff3b3b'; x.fillRect(tx, top + 6, h.ok ? 96 : 66, 40);
-    x.fillStyle = '#fff'; x.font = F(800, 30, '"Barlow Condensed",sans-serif'); x.fillText(V(h.ok), tx + 12, top + 37);
+    const hv = VD(h), tw = hv === 'NG' ? 66 : 96;
+    x.fillStyle = COL[hv]; x.fillRect(tx, top + 6, tw, 40);
+    x.fillStyle = '#fff'; x.font = hv === 'RETAKE' ? F(700, 26) : F(800, 30, '"Barlow Condensed",sans-serif'); x.fillText(LB[hv], tx + 12, top + 37);
     x.fillStyle = '#121418'; x.font = F(500, 22);
-    x.fillText(`A ${h.a == null ? '—' : pct(h.a)}　W ${h.w == null ? '—' : pct(h.w)}`, tx + (h.ok ? 112 : 82), top + 36);
+    x.fillText(`A ${h.a == null ? '—' : pct(h.a)}　W ${h.w == null ? '—' : pct(h.w)}`, tx + tw + 16, top + 36);
     x.fillStyle = '#3b4148'; x.font = F(400, 19);
     const clip = (t, maxW) => { let s3 = t; while (x.measureText(s3).width > maxW && s3.length > 1) s3 = s3.slice(0, -1); return s3 === t ? t : s3.slice(0, -1) + '…'; };
     x.fillText(clip(h.reason, W - P - tx), tx, top + 80);
@@ -994,9 +1065,11 @@ $('bClr').onclick = () => { if ($('bClr').dataset.arm) { hist = []; store.set(KE
 const ro = new ResizeObserver(() => draw()); ro.observe($('pTop')); ro.observe($('pBot'));
 $('bStatClr').onclick = () => {
   const b = $('bStatClr');
-  if (b.dataset.arm) { stats = { since: Date.now(), total: 0, pass: 0, ng: 0, days: {} }; store.set(KEY.stats, stats); renderStats(); delete b.dataset.arm; b.textContent = '累計歸零'; }
+  if (b.dataset.arm) { reloadData(); stats = { since: Date.now(), total: 0, pass: 0, ng: 0, days: {} }; store.set(KEY.stats, stats); renderStats(); delete b.dataset.arm; b.textContent = '累計歸零'; }
   else { b.dataset.arm = 1; b.textContent = '再按一次確認歸零'; setTimeout(() => { delete b.dataset.arm; b.textContent = '累計歸零'; }, 3000); }
 };
+// 其他分頁有新紀錄時，自動同步畫面
+window.addEventListener('storage', (e) => { if (e.key === KEY.hist || e.key === KEY.stats) { reloadData(); renderLog(); renderStats(); } });
 $('ver').textContent = VERSION;
 $('foot').textContent = `A/W 燈點黑影檢測 ${VERSION}（${VDATE}）　·　紀錄與統計存在這台裝置的瀏覽器，更新工具後仍會保留`;
 renderAll();
